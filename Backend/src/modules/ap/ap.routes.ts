@@ -386,7 +386,7 @@ apRouter.get("/suppliers/:id/statement", async (req: AuthedRequest, res) => {
 
 apRouter.get("/bills", async (req: AuthedRequest, res) => {
   const status = req.query.status === "ALL" ? "ALL" : "OPEN";
-  res.json({ success: true, data: await ap.listBills(req.companyId!, { status, supplierId: str(req.query.supplierId) }) });
+  res.json({ success: true, data: await ap.listBills(req.companyId!, { status, supplierId: str(req.query.supplierId), tag: str(req.query.tag) }) });
 });
 
 apRouter.post("/bills", requireCapability("ap:manage"), async (req: AuthedRequest, res) => {
@@ -405,7 +405,8 @@ apRouter.post("/bills", requireCapability("ap:manage"), async (req: AuthedReques
         expenseAccountId: z.string().optional(),
         requireApproval: z.boolean().optional(),
         description: optionalText,
-        lines: documentLines.optional(),
+        lines: z.array(documentLines.element.extend({ customerId: z.string().nullish(), billable: z.boolean().optional() })).min(1).max(200).optional(),
+        tags: z.array(z.string().max(30)).max(10).optional(),
       })
       .parse(req.body);
     res.status(201).json({ success: true, data: await inTransaction(() => ap.createBill(req.companyId!, body, actor(req))) });

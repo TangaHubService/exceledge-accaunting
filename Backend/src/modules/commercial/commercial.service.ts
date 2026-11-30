@@ -4,6 +4,7 @@ import { z } from "zod";
 import { functionalCurrencyOf, priceDocumentLines } from "../../lib/documents";
 import { type Actor, HttpError, isoDay, notFound, optionalDay, optionalText, toDate } from "../../lib/http";
 import { inTransaction, lockForTransaction, prisma } from "../../lib/prisma";
+import { expensePrefs } from "../../lib/company-settings";
 import * as ap from "../ap/ap.service";
 import { documentApprovalPlan, requestApproval } from "../approvals/approval.service";
 import * as ar from "../ar/ar.service";
@@ -214,6 +215,7 @@ function headerData(input: DocumentBody, p: Awaited<ReturnType<typeof prepare>>)
 export async function createDocument(companyId: string, slug: KindSlug, input: DocumentBody, actor: Actor) {
   return inTransaction(async () => {
     const p = await prepare(companyId, slug, input);
+    if (p.config.kind === "PURCHASE_ORDER" && !(await expensePrefs(companyId)).purchaseOrders) throw new HttpError(409, "Purchase orders are turned off in Expenses settings");
     await lockForTransaction(`commercial-series:${companyId}:${p.config.series}`);
     const number = input.number ?? (await nextNumbers(companyId))[p.config.series];
     const plan = p.config.kind === "PURCHASE_ORDER" ? await documentApprovalPlan(companyId, "PurchaseOrder", p.total) : null;

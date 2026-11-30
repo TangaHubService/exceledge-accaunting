@@ -263,6 +263,8 @@ export function SupplierTxnDrawer({
   /** Opens Apply credits with this supplier credit or unapplied payment selected ("CREDIT_NOTE:id"). */
   onApplyCredit?: (source: string) => void;
 }) {
+  const { api } = useSession();
+  const { toast } = useFeedback();
   const currency = usePartyCurrency();
   const detail = useResource<SupplierTxnDetail>(`/api/v1/ap/transactions/${type}/${id}`);
   const d = detail.data;
@@ -300,6 +302,11 @@ export function SupplierTxnDrawer({
             Close
           </button>
           {d && type === "PAYMENT" && <PdfButton path={`/api/v1/ap/payments/${d.id}/remittance.pdf`} filename={`remittance-${d.number}.pdf`} label="Remittance advice" className="btn" />}
+          {d && type === "PAYMENT" && manage && d.status !== "REVERSED" ? (
+            <button type="button" className="btn" onClick={() => void emailSupplier(api, toast, `/api/v1/purchases/payments/${d.id}/email`, `Remittance for ${d.number}`)}>
+              Email remittance
+            </button>
+          ) : null}
           {reversible && (
             <button type="button" className="btn btn-danger" onClick={() => onReverse(asListPayment(d!))}>
               Reverse payment
@@ -471,6 +478,16 @@ export function poStatus(status: string) {
   return PO_STATUS[status] ?? { label: humanize(status), tone: "neutral" as const };
 }
 
+/** Emails a purchase order or remittance to the supplier's address, with the default message from Expenses settings. */
+async function emailSupplier(api: <T>(path: string, init?: RequestInit) => Promise<T>, toast: (m: string, o?: { error?: boolean }) => void, path: string, what: string) {
+  try {
+    const sent = await api<{ to: string }>(path, { method: "POST", body: JSON.stringify({}) });
+    toast(`${what} emailed to ${sent.to}`);
+  } catch (e) {
+    toast((e as Error).message, { error: true });
+  }
+}
+
 /** Ordered, received and billed per line, with the receive / bill / close actions of the purchase order workflow. */
 export function PurchaseOrderDrawer({
   id,
@@ -541,6 +558,12 @@ export function PurchaseOrderDrawer({
             <button type="button" className="btn" onClick={onClose}>
               Close
             </button>
+            {d ? <PdfButton path={`/api/v1/purchases/purchase-orders/${d.id}/pdf`} filename={`purchase-order-${d.number}.pdf`} label="PDF" className="btn" /> : null}
+            {manage && d && d.status !== "VOID" && d.status !== "CLOSED" && d.status !== "PENDING_APPROVAL" ? (
+              <button type="button" className="btn" disabled={busy} onClick={() => void emailSupplier(api, toast, `/api/v1/purchases/purchase-orders/${d.id}/email`, `Purchase order ${d.number}`)}>
+                Email to supplier
+              </button>
+            ) : null}
             {manage && d && d.status === "OPEN" && received === 0 && billed === 0 && (
               <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => void setStatus("VOID")}>
                 Cancel order

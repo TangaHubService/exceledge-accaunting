@@ -23,7 +23,7 @@ import {
 } from "@exceledge/accounting-domain";
 import type { ArPaymentMethod, CustomerType, Prisma } from "@prisma/client";
 import { assertFunctionalDocument, assertPlausibleTax, defaultsFor, functionalCurrencyOf, fxAccounts, money, nextNumber, openingContraAccount, priceDocumentLines, realizedFxLines, resolveDocumentMoney, settlementDefaults } from "../../lib/documents";
-import { salesPrefs } from "../../lib/company-settings";
+import { expensePrefs, salesPrefs } from "../../lib/company-settings";
 import { createSpread, stopSpread } from "../books/spread.service";
 import { inTransaction, lockForTransaction, prisma } from "../../lib/prisma";
 import { writeAudit } from "../audit/audit.service";
@@ -610,6 +610,7 @@ export async function createInvoice(
         : {}),
     },
   });
+  await chargeBillableLines(companyId, customer.id, draft.id, input.lines ?? []);
   const posted = await postBalanced(
     companyId,
     {
@@ -674,7 +675,23 @@ export async function createInvoice(
   return prisma.arInvoice.findUniqueOrThrow({ where: { id: draft.id } });
 }
 
-type InvoiceLineInput = DocumentLineInput & { recognitionMonths?: number | null; recognitionStart?: string | null; estimateLineId?: string; estimateQuantity?: number };
+type InvoiceLineInput = DocumentLineInput & { recognitionMonths?: number | null; recognitionStart?: string | null; estimateLineId?: string; estimateQuantity?: number; billableLineId?: string | null };
+
+/**
+ * Billable expenses (Expenses settings): each invoice line that charges a bill line claims it, once. The claim is
+ * conditional, so two invoices charging the same cost at the same moment can't both win.
+ */
+async function chargeBillableLines(companyId: string, customerId: string, invoiceId: string, lines: InvoiceLineInput[]) {
+  const ids = lines.map((l) => l.billableLineId).filter(Boolean) as string[];
+  if (!ids.length) return;
+  if (!(await expensePrefs(companyId)).billable) throw new Error("Turn on billable expenses in Expenses settings to charge costs on");
+  if (new Set(ids).size !== ids.length) throw new Error("The same billable expense is on the invoice twice");
+  const claimed = await prisma.apBillLine.updateMany({
+    where: { id: { in: ids }, billable: true, billedInvoiceId: null, customerId, bill: { companyId, status: "POSTED" } },
+    data: { billedInvoiceId: invoiceId },
+  });
+  if (claimed.count !== ids.length) throw new Error("A billable expense on this invoice is already charged, isn't billable, or is for another customer");
+}
 type InvoiceExtras = {
   deliveryStatus?: "PRINT_LATER" | "SEND_LATER" | "NONE" | null;
   shipTo?: string | null;
@@ -2198,6 +2215,8 @@ export async function voidInvoice(companyId: string, invoiceId: string, reason: 
     });
   });
   await undoInvoiceSchedules(companyId, invoice.id, invoice.invoiceNumber, voidDate, actor);
+  // Costs this invoice charged on can be charged again.
+  await prisma.apBillLine.updateMany({ where: { billedInvoiceId: invoice.id }, data: { billedInvoiceId: null } });
   if (invoice.estimateId) {
     // A progress invoice gives back what it billed, so the estimate can be billed again.
     const billed = await prisma.arInvoiceLine.findMany({ where: { invoiceId: invoice.id, estimateLineId: { not: null } } });

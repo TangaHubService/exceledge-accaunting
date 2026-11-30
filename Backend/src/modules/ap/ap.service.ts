@@ -26,6 +26,8 @@ import {
 import { Prisma, type SupplierType } from "@prisma/client";
 import { assertPlausibleTax, defaultsFor, functionalCurrencyOf, fxAccounts, money, nextNumber, openingContraAccount, priceDocumentLines, realizedFxLines, resolveDocumentMoney, settlementDefaults } from "../../lib/documents";
 import { inTransaction, prisma } from "../../lib/prisma";
+import { expensePrefs } from "../../lib/company-settings";
+import { normalizeTags } from "../ar/ar.service";
 import { writeAudit } from "../audit/audit.service";
 import { agedBalances } from "../books/ageing.service";
 import { documentApprovalPlan, requestApproval } from "../approvals/approval.service";
@@ -413,13 +415,19 @@ export async function createBill(
     currency?: string;
     exchangeRate?: number;
     /** Line items; when given, the totals come from the lines and their tax codes. */
-    lines?: DocumentLineInput[];
+    lines?: Array<DocumentLineInput & { customerId?: string | null; billable?: boolean }>;
     /** Hold the bill until someone else approves it, whatever setup asks for. */
     requireApproval?: boolean;
+    /** Expenses settings: labels on the bill */
+    tags?: string[];
   },
   actor: Actor = {},
 ) {
   const supplier = await loadActiveSupplier(companyId, input.supplierId);
+  const prefs = await expensePrefs(companyId);
+  const tags = normalizeTags(input.tags);
+  if (tags.length && !prefs.tags) throw new Error("Turn on tags in Expenses settings to tag bills");
+  const lineParties = await billLineParties(companyId, input.lines ?? [], prefs);
   const billDateEarly = new Date(input.billDate);
   const fx = await resolveDocumentMoney(companyId, {
     documentCurrency: input.currency,
@@ -447,7 +455,9 @@ export async function createBill(
   const defaults = await defaultsFor(companyId);
   if (priced) buildLinedBillJournal(defaults, { lines: priced.lines, apAccountId: supplier.apAccountId, expenseAccountId });
   else buildApBillLines(defaults, { net, tax, discount, apAccountId: supplier.apAccountId, expenseAccountId });
-  const dueDate = input.dueDate ? new Date(input.dueDate) : new Date(billDate.getTime() + supplier.creditPeriodDays * DAY);
+  // The supplier's own terms win; otherwise the default bill terms from Expenses settings.
+  const termDays = supplier.creditPeriodDays || prefs.termDays || 0;
+  const dueDate = input.dueDate ? new Date(input.dueDate) : new Date(billDate.getTime() + termDays * DAY);
   if (dueDate < billDate) throw new Error("Due date can't be before the bill date");
   const plan = await documentApprovalPlan(companyId, "ApBill", gross, input.requireApproval);
   const billNumber = await nextNumber(companyId, "AP_BILL", "BILL");
@@ -473,10 +483,12 @@ export async function createBill(
       sourceModule: "AP",
       sourceDocumentType: "ApBill",
       createdByErpUserId: actor.erpUserId,
+      tags,
       ...(priced
         ? {
             lines: {
-              create: priced.lines.map((l) => ({
+              create: priced.lines.map((l, i) => ({
+                ...lineParties[i],
                 lineNumber: l.lineNumber,
                 description: l.description,
                 quantity: l.quantity,
@@ -580,9 +592,9 @@ async function postBillJournal(companyId: string, billId: string, actor: Actor) 
   await audit(companyId, actor, "POST", "ApBill", bill.id, { billNumber, supplierInvoiceNumber, gross });
 }
 
-export async function listBills(companyId: string, filter: { status?: "OPEN" | "ALL"; supplierId?: string } = {}) {
+export async function listBills(companyId: string, filter: { status?: "OPEN" | "ALL"; supplierId?: string; tag?: string } = {}) {
   const bills = await prisma.apBill.findMany({
-    where: { companyId, status: "POSTED", ...(filter.supplierId ? { supplierId: filter.supplierId } : {}) },
+    where: { companyId, status: "POSTED", ...(filter.supplierId ? { supplierId: filter.supplierId } : {}), ...(filter.tag?.trim() ? { tags: { has: filter.tag.trim() } } : {}) },
     include: { supplier: { select: { id: true, code: true, name: true } } },
     orderBy: [{ dueDate: "asc" }, { billNumber: "asc" }],
     take: 1000,
@@ -608,8 +620,21 @@ export async function listBills(companyId: string, filter: { status?: "OPEN" | "
       outstanding: billOutstanding(bill),
       description: bill.description,
       sourceModule: bill.sourceModule,
+      tags: bill.tags,
     }))
     .filter((row) => (filter.status === "ALL" ? true : row.outstanding > 0));
+}
+
+/** Customer and billable flag per bill line, refused unless Expenses settings track costs by customer. */
+async function billLineParties(companyId: string, lines: Array<{ customerId?: string | null; billable?: boolean }>, prefs: Awaited<ReturnType<typeof expensePrefs>>) {
+  const ids = [...new Set(lines.map((l) => l.customerId).filter(Boolean) as string[])];
+  if (ids.length && !prefs.byCustomer) throw new Error("Turn on tracking expenses by customer in Expenses settings to put a customer on a bill line");
+  if (lines.some((l) => l.billable) && !prefs.billable) throw new Error("Turn on billable expenses in Expenses settings to mark a line billable");
+  if (ids.length && (await prisma.customer.count({ where: { companyId, id: { in: ids } } })) !== ids.length) throw new Error("A line's customer does not exist");
+  return lines.map((l) => {
+    if (l.billable && !l.customerId) throw new Error("Choose the customer a billable line is for");
+    return { customerId: l.customerId || null, billable: Boolean(l.billable) };
+  });
 }
 
 /* ── Payments ──────────────────────────────────────────────────────── */
@@ -1437,6 +1462,11 @@ async function voidBillOnce(companyId: string, billId: string, input: { reason: 
   if (bill.sourceDocumentType === "ApDebitNote") throw new Error("This bill carries a debit note; settle it with a credit note instead of voiding it");
   if (!bill.journalId) throw new Error("The bill has no journal to reverse");
   if (voidDate < bill.billDate) throw new Error("A void can't be dated before the bill");
+  const charged = await prisma.apBillLine.findFirst({ where: { billId: bill.id, billedInvoiceId: { not: null } } });
+  if (charged) {
+    const invoice = await prisma.arInvoice.findFirst({ where: { id: charged.billedInvoiceId!, status: "POSTED" }, select: { invoiceNumber: true } });
+    if (invoice) throw new Error(`Part of this bill was charged to the customer on invoice ${invoice.invoiceNumber}; void that invoice first`);
+  }
   // The conditional update row-locks the bill; a concurrent payment or credit waits and then finds it voided.
   const claimed = await prisma.apBill.updateMany({
     where: { id: billId, companyId, status: "POSTED", amountPaid: 0, amountCredited: 0, grniCleared: 0 },

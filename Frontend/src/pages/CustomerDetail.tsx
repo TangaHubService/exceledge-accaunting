@@ -507,6 +507,44 @@ function initials(name: string) {
 
 /* ── Overview ──────────────────────────────────────────── */
 
+type CustomerCost = { lineId: string; billNumber: string; billDate: string; supplierName: string; description: string; amountFunctional: number; billable: boolean; invoiceNumber: string | null };
+
+/** Bill lines put on this customer (Expenses settings: track expenses by customer), and whether each was charged on. */
+function CustomerCosts({ customerId, version }: { customerId: string; version: number }) {
+  const prefs = usePreferences("expenses-bills", { byCustomer: false });
+  const costs = useResource<CustomerCost[]>(prefs.values.byCustomer === true ? `/api/v1/purchases/customers/${customerId}/costs?v=${version}` : null);
+  if (!costs.data?.length) return null;
+  const total = costs.data.reduce((t, c) => t + c.amountFunctional, 0);
+  return (
+    <section className="panel cust-card">
+      <h3>Costs for this customer</h3>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Cost</th>
+            <th className="num">Amount</th>
+            <th>Charged</th>
+          </tr>
+        </thead>
+        <tbody>
+          {costs.data.slice(0, 10).map((c) => (
+            <tr key={c.lineId}>
+              <td className="nowrap">{date(c.billDate)}</td>
+              <td>
+                {c.description} <span className="muted small">· {c.supplierName}, bill {c.billNumber}</span>
+              </td>
+              <td className="num">{amount(c.amountFunctional, 2)}</td>
+              <td>{c.invoiceNumber ? `On invoice ${c.invoiceNumber}` : c.billable ? "Not yet" : "Not billable"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted small">Total costs: {amount(total, 2)}{costs.data.length > 10 ? ` · showing the latest 10 of ${costs.data.length}` : ""}</p>
+    </section>
+  );
+}
+
 function Overview({
   customer: c,
   summary,
@@ -535,6 +573,7 @@ function Overview({
 
   return (
     <div className="cust-overview">
+      <CustomerCosts customerId={c.id} version={version} />
       <section className="panel cust-card">
         <h3>Customer details</h3>
         <dl className="cust-dl">

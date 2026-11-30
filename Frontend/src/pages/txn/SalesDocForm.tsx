@@ -67,6 +67,8 @@ import { usePreferences } from "../../lib/preferences";
 
 export type SalesDocKind = "invoice" | "estimate" | "proposal" | "sales-order";
 
+type UnbilledCost = { lineId: string; billNumber: string; supplierName: string; description: string; amountFunctional: number };
+
 const TITLES: Record<SalesDocKind, string> = { invoice: "Invoice", estimate: "Estimate", proposal: "Proposal", "sales-order": "Sales order" };
 const LIST_PAGE: Record<SalesDocKind, string> = { invoice: "/invoices", estimate: "/invoices", proposal: "/invoices", "sales-order": "/invoices" };
 
@@ -289,6 +291,11 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
   const showDeposit = newInvoice && formPrefs.values.deposit === true;
   const preferredDelivery = formPrefs.values.delivery === "Print later" ? "PRINT_LATER" : formPrefs.values.delivery === "Send later" ? "SEND_LATER" : "NONE";
   const delivery = form.delivery || preferredDelivery;
+  // Billable expenses (Expenses settings): costs on bills for this customer, waiting to be charged on.
+  const expensePrefs = usePreferences("expenses-bills", { byCustomer: false, billable: false });
+  const billableOn = newInvoice && expensePrefs.values.byCustomer === true && expensePrefs.values.billable === true;
+  const unbilled = useResource<UnbilledCost[]>(billableOn && form.customerId ? `/api/v1/purchases/customers/${form.customerId}/unbilled` : null);
+  const waiting = (unbilled.data ?? []).filter((c) => !form.lines.some((l) => l.billableLineId === c.lineId));
   // A new invoice takes a typed number only when Sales settings allow it; corrections keep theirs.
   const ownInvoiceNumber = isInvoice && !editId && formPrefs.values.manualNumbers === true;
   const offerDiscount = formPrefs.values.showDiscount !== false || Boolean(num(form.discountPct));
@@ -821,6 +828,34 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
                 </TField>
               ) : null}
             </div>
+          ) : null}
+          {billableOn && waiting.length ? (
+            <section className="txn-billable" style={{ border: "1px solid #c9d6ee", borderRadius: 6, padding: "10px 14px", margin: "0 0 14px" }}>
+              <strong>Billable expenses for this customer</strong>
+              <ul style={{ listStyle: "none", padding: 0, margin: "8px 0 0" }}>
+                {waiting.map((c) => (
+                  <li key={c.lineId} style={{ display: "flex", gap: 12, alignItems: "center", padding: "4px 0" }}>
+                    <span style={{ flex: 1 }}>
+                      {c.description} <span className="muted small">· {c.supplierName}, bill {c.billNumber}</span>
+                    </span>
+                    <span className="num">{rwf(c.amountFunctional, currency)}</span>
+                    <button
+                      type="button"
+                      className="txn-link"
+                      onClick={() =>
+                        set("lines", [
+                          ...form.lines.filter((l) => l.description || l.amount || l.product),
+                          { ...emptyProductLine(), description: `${c.description} (${c.supplierName}, bill ${c.billNumber})`.slice(0, 500), qty: "1", rate: fmt(c.amountFunctional), amount: fmt(c.amountFunctional), billableLineId: c.lineId },
+                        ])
+                      }
+                    >
+                      Add
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <p className="muted small" style={{ margin: "6px 0 0" }}>Added at cost; change the amount to mark it up. Each cost can be charged once.</p>
+            </section>
           ) : null}
           {lineTax.options ? (
             <TField label="Amounts are" className="w-md">

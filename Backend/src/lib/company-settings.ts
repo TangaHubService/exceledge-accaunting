@@ -31,3 +31,21 @@ export async function salesPrefs(companyId: string) {
   };
 }
 
+
+const TERM_DAYS: Record<string, number> = { "Due on receipt": 0, "Net 15": 15, "Net 30": 30, "Net 60": 60 };
+
+/** Every Expenses setting the server acts on. Keys whose default changed from the old screen are new (itemsTable, billTags). */
+export async function expensePrefs(companyId: string) {
+  const [bills, po, messages] = await Promise.all(["expenses-bills", "expenses-po", "expenses-messages"].map((s) => companySettings(companyId, s)));
+  const terms = text(bills.terms, "");
+  return {
+    itemsTable: bills.itemsTable !== false,
+    tags: on(bills.billTags),
+    byCustomer: on(bills.byCustomer),
+    // Charging a cost on needs to know whose cost it is.
+    billable: on(bills.byCustomer) && on(bills.billable),
+    termDays: terms in TERM_DAYS ? TERM_DAYS[terms] : null,
+    purchaseOrders: po.use !== false,
+    message: text(messages.email, ""),
+  };
+}
