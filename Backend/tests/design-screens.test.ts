@@ -330,7 +330,9 @@ describe("Team and time", () => {
   });
 
   it("records single and weekly time and rejects impossible days", async () => {
-    const single = await request(app).post("/api/v1/team/time").set(headers).send({ employeeId: id, date, durationMinutes: 90, billable: true, hourlyRate: 1000 });
+    // Billable time is for a customer.
+    const customerId = (await request(app).post("/api/v1/ar/customers").set(headers).send({ name: "Time Client", customerType: "CREDIT", creditLimit: 1e9 })).body.data.id;
+    const single = await request(app).post("/api/v1/team/time").set(headers).send({ employeeId: id, customerId, date, durationMinutes: 90, billable: true, hourlyRate: 1000 });
     expect(single.status).toBe(201);
     expect(single.body.data.personName).toBe("Ama Uwase");
     const weekly = await request(app)

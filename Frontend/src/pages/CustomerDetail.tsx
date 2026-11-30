@@ -19,6 +19,7 @@ import { usePagedResource } from "../lib/pagination";
 import { Link, navigate, setQueryParam, useLocation } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 import { usePreferences } from "../lib/preferences";
+import { useServices } from "../lib/time";
 import type {
   ArDeposit,
   Customer,
@@ -545,6 +546,98 @@ function CustomerCosts({ customerId, version }: { customerId: string; version: n
   );
 }
 
+type BillingRate = { id: string; itemId: string; service: string; standardRate: number | null; hourlyRate: number };
+
+/** Hourly rates this customer is charged for services, ahead of each service's own price (Time settings: billable time). */
+function CustomerBillingRates({ customerId }: { customerId: string }) {
+  const { api, can } = useSession();
+  const { toast, confirm } = useFeedback();
+  const prefs = usePreferences("time-sheet", { billable: true });
+  const on = prefs.values.billable !== false;
+  const rates = useResource<BillingRate[]>(on ? `/api/v1/time-billing/rates?customerId=${customerId}` : null);
+  const services = useServices();
+  const [itemId, setItemId] = useState("");
+  const [rate, setRate] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!on) return null;
+  const canEdit = can("ar:manage");
+  if (!rates.data?.length && !canEdit) return null;
+
+  async function save() {
+    if (!itemId) return toast("Choose a service", { error: true });
+    if (!(Number(rate) > 0)) return toast("Enter a rate above zero", { error: true });
+    setBusy(true);
+    try {
+      await api("/api/v1/time-billing/rates", { method: "PUT", body: JSON.stringify({ customerId, itemId, hourlyRate: Number(rate) }) });
+      toast("Billing rate saved");
+      setItemId("");
+      setRate("");
+      rates.reload();
+    } catch (e) {
+      toast((e as Error).message, { error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(r: BillingRate) {
+    if (!(await confirm({ title: `Remove the rate for ${r.service}?`, body: "New time for this customer will use the service's own price.", confirmLabel: "Remove", danger: true }))) return;
+    try {
+      await api(`/api/v1/time-billing/rates/${r.id}`, { method: "DELETE" });
+      toast("Billing rate removed");
+      rates.reload();
+    } catch (e) {
+      toast((e as Error).message, { error: true });
+    }
+  }
+
+  return (
+    <section className="panel cust-card">
+      <h3>Billing rates</h3>
+      {rates.data?.length ? (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Service</th>
+              <th className="num">Standard rate</th>
+              <th className="num">This customer</th>
+              {canEdit ? <th /> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {rates.data.map((r) => (
+              <tr key={r.id}>
+                <td>{r.service}</td>
+                <td className="num">{r.standardRate == null ? "—" : amount(r.standardRate, 2)}</td>
+                <td className="num">{amount(r.hourlyRate, 2)}</td>
+                {canEdit ? (
+                  <td className="num">
+                    <button type="button" className="btn" onClick={() => void remove(r)}>Remove</button>
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="muted small">Billable time uses each service's price. Set a rate here to charge this customer differently.</p>
+      )}
+      {canEdit ? (
+        <div style={{ display: "flex", gap: 8, alignItems: "flex-end", marginTop: 8, flexWrap: "wrap" }}>
+          <Field label="Service">
+            <Select value={itemId} onChange={setItemId} options={services.map((sv) => ({ value: sv.id, label: sv.name, hint: sv.price == null ? undefined : amount(sv.price, 2) }))} placeholder="Choose service" emptyText="No services in Products and services" />
+          </Field>
+          <Field label="Hourly rate">
+            <input className="input" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} style={{ width: 120 }} />
+          </Field>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : "Save rate"}</button>
+        </div>
+      ) : null}
+      <p className="muted small">Rates apply to time recorded after they are set; time already recorded keeps its rate.</p>
+    </section>
+  );
+}
+
 function Overview({
   customer: c,
   summary,
@@ -574,6 +667,7 @@ function Overview({
   return (
     <div className="cust-overview">
       <CustomerCosts customerId={c.id} version={version} />
+      <CustomerBillingRates customerId={c.id} />
       <section className="panel cust-card">
         <h3>Customer details</h3>
         <dl className="cust-dl">

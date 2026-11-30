@@ -68,6 +68,7 @@ import { usePreferences } from "../../lib/preferences";
 export type SalesDocKind = "invoice" | "estimate" | "proposal" | "sales-order";
 
 type UnbilledCost = { lineId: string; billNumber: string; supplierName: string; description: string; amountFunctional: number };
+type UnbilledTime = { timeActivityId: string; date: string; personName: string; service: string | null; itemId: string | null; taxCode: string | null; minutes: number; hours: number; hourlyRate: number; amount: number; description: string };
 
 const TITLES: Record<SalesDocKind, string> = { invoice: "Invoice", estimate: "Estimate", proposal: "Proposal", "sales-order": "Sales order" };
 const LIST_PAGE: Record<SalesDocKind, string> = { invoice: "/invoices", estimate: "/invoices", proposal: "/invoices", "sales-order": "/invoices" };
@@ -142,7 +143,7 @@ type Form = {
 };
 
 export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
-  const { api } = useSession();
+  const { api, can } = useSession();
   const { toast } = useFeedback();
   const { name: companyName } = useCompany();
   const { query } = useLocation();
@@ -276,6 +277,9 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
             rate: fmt(before(l.net) / before(l.quantity)),
             amount: fmt(before(l.net)),
             tax: l.taxCode ?? "",
+            // A correction keeps the time and costs the invoice charges; taking the line off frees them.
+            ...(l.timeActivityId ? { timeActivityId: l.timeActivityId } : {}),
+            ...(l.billableLineId ? { billableLineId: l.billableLineId } : {}),
           }))
         : [{ ...emptyProductLine(), description: inv.description ?? "Sale", qty: "1", rate: fmt(before(inv.net) - before(inv.discount)), amount: fmt(before(inv.net) - before(inv.discount)) }],
     }));
@@ -293,9 +297,26 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
   const delivery = form.delivery || preferredDelivery;
   // Billable expenses (Expenses settings): costs on bills for this customer, waiting to be charged on.
   const expensePrefs = usePreferences("expenses-bills", { byCustomer: false, billable: false });
-  const billableOn = newInvoice && expensePrefs.values.byCustomer === true && expensePrefs.values.billable === true;
+  const billableOn = isInvoice && expensePrefs.values.byCustomer === true && expensePrefs.values.billable === true;
   const unbilled = useResource<UnbilledCost[]>(billableOn && form.customerId ? `/api/v1/purchases/customers/${form.customerId}/unbilled` : null);
   const waiting = (unbilled.data ?? []).filter((c) => !form.lines.some((l) => l.billableLineId === c.lineId));
+  // Billable time (Time settings): time recorded for this customer and not yet billed.
+  const timePrefs = usePreferences("time-sheet", { service: true, billable: true });
+  const timeOn = isInvoice && timePrefs.values.billable !== false && can("ar:view");
+  const unbilledTime = useResource<UnbilledTime[]>(timeOn && form.customerId ? `/api/v1/time-billing/customers/${form.customerId}/unbilled` : null);
+  const waitingTime = (unbilledTime.data ?? []).filter((t) => !form.lines.some((l) => l.timeActivityId === t.timeActivityId));
+  const timeLine = (t: UnbilledTime) => ({
+    ...emptyProductLine(),
+    date: t.date,
+    product: t.itemId && items.some((i) => i.id === t.itemId) ? `item:${t.itemId}` : "",
+    description: t.description,
+    qty: String(t.hours),
+    rate: fmt(t.hourlyRate),
+    amount: fmt(t.amount),
+    tax: taxExempt ? "" : t.taxCode ?? "",
+    timeActivityId: t.timeActivityId,
+  });
+  const addTime = (list: UnbilledTime[]) => set("lines", [...form.lines.filter((l) => l.description || l.amount || l.product), ...list.map(timeLine)]);
   // A new invoice takes a typed number only when Sales settings allow it; corrections keep theirs.
   const ownInvoiceNumber = isInvoice && !editId && formPrefs.values.manualNumbers === true;
   const offerDiscount = formPrefs.values.showDiscount !== false || Boolean(num(form.discountPct));
@@ -828,6 +849,32 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
                 </TField>
               ) : null}
             </div>
+          ) : null}
+          {timeOn && waitingTime.length ? (
+            <section className="txn-billable" style={{ border: "1px solid #c9d6ee", borderRadius: 6, padding: "10px 14px", margin: "0 0 14px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <strong style={{ flex: 1 }}>Billable time for this customer</strong>
+                {waitingTime.length > 1 ? (
+                  <button type="button" className="txn-link" onClick={() => addTime(waitingTime)}>
+                    Add all ({waitingTime.length})
+                  </button>
+                ) : null}
+              </div>
+              <ul style={{ listStyle: "none", padding: 0, margin: "8px 0 0" }}>
+                {waitingTime.map((t) => (
+                  <li key={t.timeActivityId} style={{ display: "flex", gap: 12, alignItems: "center", padding: "4px 0" }}>
+                    <span style={{ flex: 1 }}>
+                      {t.service || "Time"} <span className="muted small">· {t.personName}, {t.date}, {Math.floor(t.minutes / 60)}:{String(t.minutes % 60).padStart(2, "0")} at {rwf(t.hourlyRate, currency)}/hr</span>
+                    </span>
+                    <span className="num">{rwf(t.amount, currency)}</span>
+                    <button type="button" className="txn-link" onClick={() => addTime([t])}>
+                      Add
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <p className="muted small" style={{ margin: "6px 0 0" }}>Hours at the rate recorded with the time. Each entry can be billed once; voiding the invoice or taking the line off makes it billable again.</p>
+            </section>
           ) : null}
           {billableOn && waiting.length ? (
             <section className="txn-billable" style={{ border: "1px solid #c9d6ee", borderRadius: 6, padding: "10px 14px", margin: "0 0 14px" }}>

@@ -49,3 +49,18 @@ export async function expensePrefs(companyId: string) {
     message: text(messages.email, ""),
   };
 }
+
+export const WEEK_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+/** Every Time setting the server acts on, with the defaults the screen shows. */
+export async function timePrefs(companyId: string) {
+  const [general, sheet] = await Promise.all(["time-general", "time-sheet"].map((s) => companySettings(companyId, s)));
+  const firstDay = (WEEK_DAYS as readonly string[]).includes(String(general.firstDay)) ? (String(general.firstDay) as (typeof WEEK_DAYS)[number]) : "Sunday";
+  return {
+    firstDay,
+    /** 0 = Sunday, as Date.getUTCDay() counts */
+    firstDayIndex: WEEK_DAYS.indexOf(firstDay),
+    serviceField: sheet.service !== false,
+    billable: sheet.billable !== false,
+  };
+}

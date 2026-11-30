@@ -15,7 +15,7 @@ const fmt = (n: number) => (n ? amount(Math.round(n * 100) / 100, 2) : "");
 
 /** `tax` is a tax code ("" for none). */
 /** `months` > 1 spreads the line's revenue over that many months from its service date (Sales settings: revenue recognition). */
-export type ProductLine = PartyFields & { date: string; product: string; sku: string; description: string; qty: string; rate: string; amount: string; tax: string; months: string; /** Set when the line charges a billable bill line on to the customer */ billableLineId?: string };
+export type ProductLine = PartyFields & { date: string; product: string; sku: string; description: string; qty: string; rate: string; amount: string; tax: string; months: string; /** Set when the line charges a billable bill line on to the customer */ billableLineId?: string; /** Set when the line bills a time entry */ timeActivityId?: string };
 
 /** Expenses settings: the customer a bill line's cost is for, and "yes" when it can be charged on. */
 export type PartyFields = { customer?: string; billable?: string };
@@ -184,6 +184,7 @@ export function productLinesPayload(lines: ProductLine[], options: SelectOption[
       taxCode: l.tax || null,
       ...(num(l.months) > 1 ? { recognitionMonths: Math.round(num(l.months)), recognitionStart: l.date || undefined } : {}),
       ...(l.billableLineId ? { billableLineId: l.billableLineId } : {}),
+      ...(l.timeActivityId ? { timeActivityId: l.timeActivityId } : {}),
     };
   });
 }

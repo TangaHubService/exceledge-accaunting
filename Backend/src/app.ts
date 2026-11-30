@@ -23,6 +23,7 @@ import { setupRouter } from "./modules/setup/setup.routes";
 import { accessRouter, usersRouter } from "./modules/users/users.routes";
 import { commercialRouter } from "./modules/commercial/commercial.routes";
 import { projectsRouter, tasksRouter, teamRouter, workspaceRouter } from "./modules/workspace/workspace.routes";
+import { timeBillingRouter } from "./modules/workspace/time-billing.routes";
 import { prisma } from "./lib/prisma";
 import { rateLimit } from "./middleware/rate-limit";
 import { safeErrors } from "./middleware/safe-errors";
@@ -85,6 +86,7 @@ export function createApp() {
     ["/api/v1/projects", projectsRouter],
     ["/api/v1/tasks", tasksRouter],
     ["/api/v1/team", teamRouter],
+    ["/api/v1/time-billing", timeBillingRouter],
     ["/api/v1/workspace", workspaceRouter],
     ["/api/v1/users", usersRouter],
     ["/api/v1/access", accessRouter],

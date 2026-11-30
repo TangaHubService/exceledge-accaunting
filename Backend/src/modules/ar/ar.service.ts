@@ -23,7 +23,8 @@ import {
 } from "@exceledge/accounting-domain";
 import type { ArPaymentMethod, CustomerType, Prisma } from "@prisma/client";
 import { assertFunctionalDocument, assertPlausibleTax, defaultsFor, functionalCurrencyOf, fxAccounts, money, nextNumber, openingContraAccount, priceDocumentLines, realizedFxLines, resolveDocumentMoney, settlementDefaults } from "../../lib/documents";
-import { expensePrefs, salesPrefs } from "../../lib/company-settings";
+import { salesPrefs } from "../../lib/company-settings";
+import { releaseInvoiceCharges, syncInvoiceCharges } from "../workspace/time-billing.service";
 import { createSpread, stopSpread } from "../books/spread.service";
 import { inTransaction, lockForTransaction, prisma } from "../../lib/prisma";
 import { writeAudit } from "../audit/audit.service";
@@ -610,7 +611,7 @@ export async function createInvoice(
         : {}),
     },
   });
-  await chargeBillableLines(companyId, customer.id, draft.id, input.lines ?? []);
+  await syncInvoiceCharges(companyId, customer.id, draft.id, input.lines ?? []);
   const posted = await postBalanced(
     companyId,
     {
@@ -675,23 +676,8 @@ export async function createInvoice(
   return prisma.arInvoice.findUniqueOrThrow({ where: { id: draft.id } });
 }
 
-type InvoiceLineInput = DocumentLineInput & { recognitionMonths?: number | null; recognitionStart?: string | null; estimateLineId?: string; estimateQuantity?: number; billableLineId?: string | null };
+type InvoiceLineInput = DocumentLineInput & { recognitionMonths?: number | null; recognitionStart?: string | null; estimateLineId?: string; estimateQuantity?: number; billableLineId?: string | null; timeActivityId?: string | null };
 
-/**
- * Billable expenses (Expenses settings): each invoice line that charges a bill line claims it, once. The claim is
- * conditional, so two invoices charging the same cost at the same moment can't both win.
- */
-async function chargeBillableLines(companyId: string, customerId: string, invoiceId: string, lines: InvoiceLineInput[]) {
-  const ids = lines.map((l) => l.billableLineId).filter(Boolean) as string[];
-  if (!ids.length) return;
-  if (!(await expensePrefs(companyId)).billable) throw new Error("Turn on billable expenses in Expenses settings to charge costs on");
-  if (new Set(ids).size !== ids.length) throw new Error("The same billable expense is on the invoice twice");
-  const claimed = await prisma.apBillLine.updateMany({
-    where: { id: { in: ids }, billable: true, billedInvoiceId: null, customerId, bill: { companyId, status: "POSTED" } },
-    data: { billedInvoiceId: invoiceId },
-  });
-  if (claimed.count !== ids.length) throw new Error("A billable expense on this invoice is already charged, isn't billable, or is for another customer");
-}
 type InvoiceExtras = {
   deliveryStatus?: "PRINT_LATER" | "SEND_LATER" | "NONE" | null;
   shipTo?: string | null;
@@ -711,7 +697,11 @@ function invoiceExtras(input: InvoiceExtras & { lines?: InvoiceLineInput[] }, pr
   if (shipDate && Number.isNaN(shipDate.getTime())) throw new Error("Ship date must be yyyy-mm-dd");
   const tags = normalizeTags(input.tags);
   if (tags.length && !prefs.tags) throw new Error("Turn on tags in Sales settings to tag invoices");
-  const lines = (input.lines ?? []).map((l) => {
+  const lines = (input.lines ?? []).map((l) => ({ ...lineExtras(l), timeActivityId: l.timeActivityId ?? null, billableLineId: l.billableLineId ?? null }));
+  const delivery = input.deliveryStatus === undefined ? prefs.delivery : input.deliveryStatus === "NONE" ? null : input.deliveryStatus;
+  return { shipTo: clean(input.shipTo, 500), shipVia: clean(input.shipVia, 80), shipDate, tags, lines, deliveryStatus: delivery };
+
+  function lineExtras(l: InvoiceLineInput) {
     const months = l.recognitionMonths ?? null;
     if (months == null || months <= 1) {
       if (l.recognitionStart) throw new Error("Give the number of months to spread the revenue over");
@@ -722,9 +712,7 @@ function invoiceExtras(input: InvoiceExtras & { lines?: InvoiceLineInput[] }, pr
     const start = l.recognitionStart ? new Date(l.recognitionStart) : invoiceDate;
     if (Number.isNaN(start.getTime())) throw new Error("Revenue start must be yyyy-mm-dd");
     return { estimateLineId: l.estimateLineId ?? null, estimateQuantity: l.estimateQuantity ?? null, recognitionMonths: months, recognitionStart: new Date(start.toISOString().slice(0, 10) + "T00:00:00Z") };
-  });
-  const delivery = input.deliveryStatus === undefined ? prefs.delivery : input.deliveryStatus === "NONE" ? null : input.deliveryStatus;
-  return { shipTo: clean(input.shipTo, 500), shipVia: clean(input.shipVia, 80), shipDate, tags, lines, deliveryStatus: delivery };
+  }
 }
 
 /** The liability account deferred revenue waits in; made once, as QuickBooks does, if the chart has none. */
@@ -2061,7 +2049,7 @@ async function actionDate(companyId: string, requested: Date | string | undefine
 export async function editInvoice(
   companyId: string,
   invoiceId: string,
-  input: { invoiceDate: Date | string; dueDate?: Date | string; description?: string; lines: DocumentLineInput[]; updatedAt?: string },
+  input: { invoiceDate: Date | string; dueDate?: Date | string; description?: string; lines: Array<DocumentLineInput & { timeActivityId?: string | null; billableLineId?: string | null }>; updatedAt?: string },
   actor: Actor = {},
 ) {
   // Locks the row, so a payment or void at the same moment waits and then sees the corrected invoice.
@@ -2122,11 +2110,13 @@ export async function editInvoice(
     await tx.arInvoiceLine.deleteMany({ where: { invoiceId: before.id } });
     await tx.arInvoice.update({
       where: { id: before.id },
-      data: { invoiceDate, dueDate: due, exchangeRate: fx.rate, net: priced.net, tax: priced.tax, discount: 0, gross, description: input.description ?? null, journalId: posted.id, lines: { create: invoiceLineRows(priced.lines) } },
+      data: { invoiceDate, dueDate: due, exchangeRate: fx.rate, net: priced.net, tax: priced.tax, discount: 0, gross, description: input.description ?? null, journalId: posted.id, lines: { create: invoiceLineRows(priced.lines).map((row, i) => ({ ...row, timeActivityId: input.lines[i]?.timeActivityId ?? null, billableLineId: input.lines[i]?.billableLineId ?? null })) } },
     });
     await appendLedger(tx, { companyId, customerId: before.customerId, entryDate: before.invoiceDate, docType: "INVOICE_EDIT", docId: before.id, docNumber: before.invoiceNumber, description: "Invoice corrected", debit: 0, credit: money(before.gross) });
     await appendLedger(tx, { companyId, customerId: before.customerId, entryDate: invoiceDate, docType: "INVOICE", docId: before.id, docNumber: before.invoiceNumber, description: input.description || "Sales invoice", debit: gross, credit: 0 });
   });
+  // Time and costs taken off the corrected invoice can be billed again; ones added are claimed.
+  await syncInvoiceCharges(companyId, before.customerId, before.id, input.lines);
   await writeAudit({
     companyId, erpUserId: actor.erpUserId ?? 0, erpRole: actor.erpRole, action: "UPDATE", entityType: "ArInvoice", entityId: before.id,
     beforeJson: { invoiceDate: before.invoiceDate, dueDate: before.dueDate, gross: money(before.gross), lines: before.lines.map((l) => ({ description: l.description, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice), taxCode: l.taxCode })) },
@@ -2215,8 +2205,8 @@ export async function voidInvoice(companyId: string, invoiceId: string, reason: 
     });
   });
   await undoInvoiceSchedules(companyId, invoice.id, invoice.invoiceNumber, voidDate, actor);
-  // Costs this invoice charged on can be charged again.
-  await prisma.apBillLine.updateMany({ where: { billedInvoiceId: invoice.id }, data: { billedInvoiceId: null } });
+  // Time and costs this invoice charged on can be charged again.
+  await releaseInvoiceCharges(companyId, invoice.id);
   if (invoice.estimateId) {
     // A progress invoice gives back what it billed, so the estimate can be billed again.
     const billed = await prisma.arInvoiceLine.findMany({ where: { invoiceId: invoice.id, estimateLineId: { not: null } } });

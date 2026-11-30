@@ -448,6 +448,9 @@ export type ArInvoiceDetail = {
     tax: Decimal;
     accountId: string | null;
     itemId: string | null;
+    /** The billable time or bill line this line charges */
+    timeActivityId?: string | null;
+    billableLineId?: string | null;
   }>;
   updatedAt: string;
   sourceModule: string | null;

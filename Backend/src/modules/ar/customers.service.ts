@@ -261,7 +261,12 @@ export async function mergeCustomers(companyId: string, sourceId: string, target
   };
   await prisma.arLedgerEntry.updateMany({ where, data: move });
   await prisma.project.updateMany({ where, data: move });
-  await prisma.timeActivity.updateMany({ where, data: move });
+  await prisma.timeActivity.updateMany({ where, data: { ...move, customerName: target.name } });
+  await prisma.apBillLine.updateMany({ where: { customerId: source.id, bill: { companyId } }, data: move });
+  // The target's own rate wins where both had one for the same service.
+  const kept = new Set((await prisma.customerBillingRate.findMany({ where: { companyId, customerId: target.id }, select: { itemId: true } })).map((r) => r.itemId));
+  await prisma.customerBillingRate.deleteMany({ where: { companyId, customerId: source.id, itemId: { in: [...kept] } } });
+  await prisma.customerBillingRate.updateMany({ where, data: move });
   await prisma.customerNote.updateMany({ where, data: move });
   await prisma.customerContact.updateMany({ where, data: move });
   await prisma.bankTransaction.updateMany({ where, data: move });

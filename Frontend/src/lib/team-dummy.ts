@@ -120,13 +120,6 @@ export const BANK_OPTIONS = [
   { value: "other", label: "Other" },
 ] as const;
 
-export const TIME_SERVICE_OPTIONS = [
-  { value: "", label: "Select service" },
-  { value: "consulting", label: "Consulting" },
-  { value: "bookkeeping", label: "Bookkeeping" },
-  { value: "advisory", label: "Advisory" },
-] as const;
-
 export type EmployeeDraft = {
   firstName: string;
   lastName: string;
@@ -251,27 +244,4 @@ export function saveEmployeeDraft(draft: EmployeeDraft) {
 
 export function clearEmployeeDraft() {
   sessionStorage.removeItem(DRAFT_KEY);
-}
-
-/** Sunday-start week label matching the weekly timesheet mock. */
-export function weekRangeLabel(anchor = new Date()) {
-  const start = new Date(anchor);
-  start.setDate(start.getDate() - start.getDay());
-  const end = new Date(start);
-  end.setDate(start.getDate() + 6);
-  const fmt = (d: Date) =>
-    d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-  return `${fmt(start)} – ${end.getDate()} ${end.toLocaleDateString("en-GB", { month: "short" })} ${end.getFullYear()}`;
-}
-
-export function weekDayHeaders(anchor = new Date()) {
-  const start = new Date(anchor);
-  start.setDate(start.getDate() - start.getDay());
-  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  return names.map((name, i) => {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    return { key: name.toLowerCase(), label: `${name} ${d.getDate()}`, date: iso };
-  });
 }

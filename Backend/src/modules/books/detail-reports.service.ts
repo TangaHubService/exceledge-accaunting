@@ -2,6 +2,7 @@ import type { AccountingCapability } from "@exceledge/accounting-domain";
 import { money } from "../../lib/documents";
 import { prisma } from "../../lib/prisma";
 import { projectFinancials } from "../workspace/projects.service";
+import { customerProfitability, timeByCustomer } from "../workspace/time-billing.service";
 
 type Range = { from?: Date; to?: Date };
 type Column = { key: string; label: string; kind?: "money" | "date" | "number" };
@@ -55,7 +56,11 @@ async function saleLines(companyId: string, range: Range) {
 
 async function timeRows(companyId: string, range: Range, where: Record<string, unknown> = {}) {
   const rows = await prisma.timeActivity.findMany({ where: { companyId, activityDate: during(range), ...where }, orderBy: { activityDate: "desc" }, take: LIMIT });
+  const invoiceIds = [...new Set(rows.map((t) => t.billedInvoiceId).filter(Boolean) as string[])];
+  const invoices = new Map((invoiceIds.length ? await prisma.arInvoice.findMany({ where: { companyId, id: { in: invoiceIds } }, select: { id: true, invoiceNumber: true, invoiceDate: true } }) : []).map((i) => [i.id, i]));
   return rows.map((t) => ({
+    invoice: t.billedInvoiceId ? invoices.get(t.billedInvoiceId)?.invoiceNumber ?? "" : "",
+    invoiceDate: t.billedInvoiceId ? day(invoices.get(t.billedInvoiceId)?.invoiceDate ?? null) : "",
     date: day(t.activityDate), person: t.personName, customer: t.customerName ?? "", service: t.service || "No service", hours: hours(t.durationMinutes), billable: t.billable ? "Yes" : "No",
     rate: t.hourlyRate == null ? null : money(t.hourlyRate), amount: t.billable && t.hourlyRate != null ? round(hours(t.durationMinutes) * money(t.hourlyRate)) : 0, notes: t.notes ?? "", edited: day(t.updatedAt),
   }));
@@ -194,8 +199,33 @@ const REPORTS: Record<string, Definition> = {
     needs: "team:view",
     run: async (companyId, range) => ({
       columns: [T("customer", "Customer"), D("date", "Date"), T("person", "Employee"), T("service", "Service"), N("hours", "Hours"), M("rate", "Rate"), M("amount", "Amount")],
-      rows: (await timeRows(companyId, range, { billable: true })).sort((a, b) => a.customer.localeCompare(b.customer)),
-      totals: ["hours", "amount"], notes: ["Billable time. Time isn't linked to invoices here, so entries stay listed after they are billed."],
+      rows: (await timeRows(companyId, range, { billable: true, billedInvoiceId: null })).sort((a, b) => a.customer.localeCompare(b.customer)),
+      totals: ["hours", "amount"], notes: ["Billable time no posted invoice has charged yet. Time comes back here when its invoice is voided or the line is taken off."],
+    }),
+  },
+  "billed-time": {
+    needs: "team:view",
+    run: async (companyId, range) => ({
+      columns: [T("customer", "Customer"), D("date", "Date"), T("person", "Employee"), T("service", "Service"), N("hours", "Hours"), M("rate", "Rate"), M("amount", "Amount"), T("invoice", "Invoice"), D("invoiceDate", "Invoice date")],
+      rows: (await timeRows(companyId, range, { billedInvoiceId: { not: null } })).sort((a, b) => a.customer.localeCompare(b.customer) || b.date.localeCompare(a.date)),
+      totals: ["hours", "amount"], notes: ["Time charged on a posted invoice, by the date the work was done. Amounts are the time's rate; the invoice line may have been changed."],
+    }),
+  },
+  "time-by-customer": {
+    needs: "team:view",
+    run: async (companyId, range) => ({
+      columns: [T("customer", "Customer"), N("hours", "Hours"), N("billableHours", "Billable hours"), N("nonBillableHours", "Not billable hours"), M("billed", "Billed"), M("unbilled", "Unbilled")],
+      rows: await timeByCustomer(companyId, range),
+      totals: ["hours", "billableHours", "nonBillableHours", "billed", "unbilled"], notes: [],
+    }),
+  },
+  "customer-profitability": {
+    needs: "report:view",
+    run: async (companyId, range) => ({
+      columns: [T("customer", "Customer"), M("income", "Income"), M("costs", "Costs"), M("profit", "Profit"), N("margin", "Margin %")],
+      rows: await customerProfitability(companyId, range),
+      totals: ["income", "costs", "profit"],
+      notes: ["Income is posted invoices less credit notes, before tax, in the company's currency. Costs are bill lines put on the customer. Labour cost isn't included: time has no cost rate yet."],
     }),
   },
   "unbilled-charges": {

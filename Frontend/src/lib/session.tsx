@@ -27,6 +27,8 @@ export type Session = {
   token: string;
   email?: string;
   role?: string;
+  /** The signed-in ERP user */
+  userId?: number;
   /** The company's custom role this person holds, if any (their access comes from it). */
   customRole: { id: string; name: string } | null;
   can: (capability: AccountingCapability) => boolean;
@@ -255,6 +257,7 @@ export function SessionProvider({
       token,
       email: claims?.email,
       role: claims?.role,
+      userId: claims?.userId,
       customRole: access?.key === accessKey ? access.customRole : null,
       can: (c) => capabilities.has(c),
       api: async <T,>(path: string, init?: RequestInit) => (await call<T>(path, init)).data,

@@ -226,6 +226,7 @@ model Company {
   tasks                 Task[]
   employees             Employee[]
   timeActivities        TimeActivity[]
+  customerBillingRates  CustomerBillingRate[]
   workspaceRecords      WorkspaceRecord[]
 
   @@map("companies")
@@ -1169,26 +1170,29 @@ model ArInvoice {
 }
 
 model ArInvoiceLine {
-  id          String  @id @default(cuid())
-  invoiceId   String
-  lineNumber  Int
-  description String
-  quantity    Decimal @db.Decimal(18, 4)
-  unitPrice   Decimal @db.Decimal(18, 4)
-  discount    Decimal @default(0) @db.Decimal(18, 4)
-  net         Decimal @db.Decimal(18, 4)
-  taxCode     String?
-  taxRate     Decimal @default(0) @db.Decimal(9, 4)
-  tax         Decimal @default(0) @db.Decimal(18, 4)
-  accountId   String?
+  id                String    @id @default(cuid())
+  invoiceId         String
+  lineNumber        Int
+  description       String
+  quantity          Decimal   @db.Decimal(18, 4)
+  unitPrice         Decimal   @db.Decimal(18, 4)
+  discount          Decimal   @default(0) @db.Decimal(18, 4)
+  net               Decimal   @db.Decimal(18, 4)
+  taxCode           String?
+  taxRate           Decimal   @default(0) @db.Decimal(9, 4)
+  tax               Decimal   @default(0) @db.Decimal(18, 4)
+  accountId         String?
   /// Product or service sold, for sales by product
-  itemId      String?
+  itemId            String?
   /// Estimate line this progress invoice line bills, and the quantity of it billed
-  estimateLineId  String?
-  estimateQuantity Decimal? @db.Decimal(18, 4)
+  estimateLineId    String?
+  estimateQuantity  Decimal?  @db.Decimal(18, 4)
   /// Revenue recognised over this many months from recognitionStart, through a deferred income schedule
   recognitionMonths Int?
   recognitionStart  DateTime?
+  /// The billable time or bill line this line charges to the customer, so a correction keeps or frees it
+  timeActivityId    String?
+  billableLineId    String?
 
   invoice ArInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
 
@@ -1574,18 +1578,18 @@ model ApBill {
 }
 
 model ApBillLine {
-  id          String  @id @default(cuid())
-  billId      String
-  lineNumber  Int
-  description String
-  quantity    Decimal @db.Decimal(18, 4)
-  unitPrice   Decimal @db.Decimal(18, 4)
-  discount    Decimal @default(0) @db.Decimal(18, 4)
-  net         Decimal @db.Decimal(18, 4)
-  taxCode     String?
-  taxRate     Decimal @default(0) @db.Decimal(9, 4)
-  tax         Decimal @default(0) @db.Decimal(18, 4)
-  accountId   String?
+  id              String  @id @default(cuid())
+  billId          String
+  lineNumber      Int
+  description     String
+  quantity        Decimal @db.Decimal(18, 4)
+  unitPrice       Decimal @db.Decimal(18, 4)
+  discount        Decimal @default(0) @db.Decimal(18, 4)
+  net             Decimal @db.Decimal(18, 4)
+  taxCode         String?
+  taxRate         Decimal @default(0) @db.Decimal(9, 4)
+  tax             Decimal @default(0) @db.Decimal(18, 4)
+  accountId       String?
   /// Expenses settings: the customer this cost is for, whether it can be charged on, and the invoice that charged it
   customerId      String?
   billable        Boolean @default(false)
@@ -4018,6 +4022,16 @@ model TimeActivity {
   hourlyRate         Decimal? @db.Decimal(18, 4)
   notes              String?
   batchId            String?
+  /// A contractor (supplier) who did the work, instead of an employee
+  supplierId         String?
+  /// The service (products and services) the time is for; its price is the default billing rate
+  itemId             String?
+  /// "HH:MM" when the time was entered as start and end
+  startTime          String?
+  endTime            String?
+  breakMinutes       Int      @default(0)
+  /// The posted invoice that charged this time; cleared when that invoice is voided or the line removed
+  billedInvoiceId    String?
   createdByErpUserId Int?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
@@ -4029,7 +4043,25 @@ model TimeActivity {
 
   @@index([companyId, activityDate])
   @@index([companyId, employeeId, activityDate])
+  @@index([companyId, customerId])
+  @@index([billedInvoiceId])
   @@map("time_activities")
+}
+
+/// An hourly rate a customer is charged for a service, ahead of the service's own price.
+model CustomerBillingRate {
+  id         String   @id @default(cuid())
+  companyId  String
+  customerId String
+  itemId     String
+  hourlyRate Decimal  @db.Decimal(18, 4)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, customerId, itemId])
+  @@map("customer_billing_rates")
 }
 
 /// Screen state with no accounting effect (saved reports, forecasts, planners, preferences).
@@ -4409,15 +4441,15 @@ model WorkflowRuleRun {
 
 /// A receipt or bill waiting to be turned into an expense.
 model ReceiptInboxItem {
-  id                 String    @id @default(cuid())
+  id                 String   @id @default(cuid())
   companyId          String
   /// NEW, USED or DISMISSED
-  status             String    @default("NEW")
+  status             String   @default("NEW")
   note               String?
   expenseId          String?
   createdByErpUserId Int?
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 

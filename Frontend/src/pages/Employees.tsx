@@ -92,6 +92,10 @@ export function Employees() {
             </tbody>
           </table>
           <p className="table-caption">
+            <button type="button" className="ee-link-btn" onClick={() => navigate("/time")}>
+              Time
+            </button>
+            {" · "}
             <button type="button" className="ee-link-btn" onClick={() => navigate("/time/single")}>
               Single time activity
             </button>

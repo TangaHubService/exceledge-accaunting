@@ -265,7 +265,7 @@ function pnlBuilt(rows: MonthFigures[], mode: "month" | "quarter" | "percent"): 
 /** Built by the server, with their own columns and dates. */
 const DETAIL = new Set([
   "estimates-by-customer", "open-purchase-order-list", "open-purchase-order-detail", "sales-by-product-service-detail", "sales-by-product-service-summary", "sales-by-customer-type-detail",
-  "product-item-profitability-by-customer", "project-profitability-summary", "time-activities-by-employee-detail", "recent-edited-time-activities", "time-summary-by-pay-type", "unbilled-time", "unbilled-charges", "statement-list",
+  "product-item-profitability-by-customer", "project-profitability-summary", "time-activities-by-employee-detail", "recent-edited-time-activities", "time-summary-by-pay-type", "unbilled-time", "billed-time", "time-by-customer", "customer-profitability", "unbilled-charges", "statement-list",
 ]);
 const CASH_BASIS = "profit-and-loss-cash-basis";
 type DetailData = { columns: Array<{ key: string; label: string; kind?: "money" | "date" | "number" }>; rows: Row[]; totals: string[]; notes: string[] };

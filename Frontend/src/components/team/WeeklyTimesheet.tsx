@@ -1,124 +1,127 @@
-import {
-  BookOpen,
-  ChevronDown,
-  Clock,
-  Download,
-  HelpCircle,
-  MessageSquarePlus,
-  Printer,
-  Settings,
-  Trash2,
-  X,
-} from "lucide-react";
+import { ChevronLeft, ChevronRight, Clock, Settings, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { navigate } from "../../lib/router";
-import { useResource, useSession } from "../../lib/session";
-import { useCustomers } from "../../lib/txn";
+import { useSession } from "../../lib/session";
+import { useProjects } from "../../lib/projects";
 import {
-  employeeFromServer,
-  TIME_SERVICE_OPTIONS,
-  weekDayHeaders,
-  weekRangeLabel,
-} from "../../lib/team-dummy";
+  addDays,
+  defaultRate,
+  formatMinutes,
+  parseDuration,
+  personPayload,
+  type TimeEntry,
+  useBillingRates,
+  usePeople,
+  useServices,
+  useTimePrefs,
+  weekDays,
+  weekLabel,
+  weekStartOf,
+} from "../../lib/time";
+import { rwf, useCustomers } from "../../lib/txn";
 import { useFeedback } from "../feedback";
-
-type DayKey = string;
 
 type Row = {
   id: string;
   customer: string;
+  project: string;
   service: string;
   billable: boolean;
+  rate: string;
   notes: string;
-  hours: Record<DayKey, string>;
+  /** Duration typed per day, keyed by yyyy-mm-dd offset within the week (0–6) */
+  hours: string[];
 };
 
-function emptyRow(): Row {
-  const days = weekDayHeaders();
-  return {
-    id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    customer: "",
-    service: "",
-    billable: false,
-    notes: "",
-    hours: Object.fromEntries(days.map((d) => [d.key, ""])),
-  };
-}
-
-function parseMinutes(value: string) {
-  const m = value.trim().match(/^(\d{1,2}):(\d{2})$/);
-  if (!m) return 0;
-  return Number(m[1]) * 60 + Number(m[2]);
-}
-
-function formatMinutes(total: number) {
-  const h = Math.floor(total / 60);
-  const m = total % 60;
-  return `${h}:${String(m).padStart(2, "0")}`;
-}
+const emptyRow = (): Row => ({ id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, customer: "", project: "", service: "", billable: false, rate: "", notes: "", hours: Array(7).fill("") });
+const today = () => new Date().toISOString().slice(0, 10);
 
 export function WeeklyTimesheet() {
   const { toast } = useFeedback();
-  const { api, can } = useSession();
+  const { api } = useSession();
+  const prefs = useTimePrefs();
+  const people = usePeople();
+  const services = useServices();
+  const rates = useBillingRates();
   const { customers } = useCustomers();
-  const staff = useResource<Array<Record<string, unknown>>>(can("team:view") ? "/api/v1/team/employees" : null);
-  const nameOptions = useMemo(() => [{ value: "", label: "Choose name" }, ...(staff.data ?? []).map(employeeFromServer).map((e) => ({ value: e.id, label: e.displayName }))], [staff.data]);
-  const customerChoices = useMemo(() => [{ value: "", label: "Choose customer" }, ...customers.map((c) => ({ value: c.id, label: c.name }))], [customers]);
-  const days = useMemo(() => weekDayHeaders(), []);
-  const weekLabel = useMemo(() => weekRangeLabel(), []);
-  const [name, setName] = useState("");
+  const projects = useProjects();
+  const [person, setPerson] = useState("");
+  // A day inside the week shown; the week runs from the first day of the work week in Time settings.
+  const [anchor, setAnchor] = useState(today);
+  const weekStart = weekStartOf(anchor, prefs.firstDayIndex);
   const [rows, setRows] = useState<Row[]>(() => [emptyRow(), emptyRow(), emptyRow()]);
+  const [busy, setBusy] = useState(false);
+
+  const days = useMemo(() => weekDays(weekStart), [weekStart]);
 
   function close() {
-    navigate("/employees");
+    navigate("/time");
   }
 
-  function updateRow(id: string, patch: Partial<Row>) {
-    setRows((list) => list.map((r) => (r.id === id ? { ...r, ...patch } : r)));
-  }
+  const updateRow = (id: string, patch: Partial<Row>) => setRows((list) => list.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  const setHour = (id: string, i: number, value: string) => setRows((list) => list.map((r) => (r.id === id ? { ...r, hours: r.hours.map((h, j) => (j === i ? value : h)) } : r)));
+  const rowMinutes = (row: Row) => row.hours.reduce((sum, h) => sum + parseDuration(h), 0);
+  const dayMinutes = (i: number) => rows.reduce((sum, r) => sum + parseDuration(r.hours[i] ?? ""), 0);
+  const rowRate = (row: Row) => (row.rate.trim() ? Number(row.rate) : defaultRate(rates, services, row.customer, row.service) ?? 0);
+  const rowAmount = (row: Row) => (prefs.billable && row.billable ? Math.round((rowRate(row) * rowMinutes(row)) / 0.6) / 100 : 0);
+  const grandMinutes = rows.reduce((sum, r) => sum + rowMinutes(r), 0);
+  const grandAmount = rows.reduce((sum, r) => sum + rowAmount(r), 0);
 
-  function setHour(id: string, day: DayKey, value: string) {
-    setRows((list) =>
-      list.map((r) => (r.id === id ? { ...r, hours: { ...r.hours, [day]: value } } : r)),
-    );
+  /** Fills the grid from the person's entries in the week before, one row per customer, project, service and rate. */
+  async function copyLast() {
+    if (!person) return toast("Choose who did the work first", { error: true });
+    const who = personPayload(person);
+    const from = addDays(weekStart, -7);
+    const params = new URLSearchParams({ from, to: addDays(weekStart, -1), ...(who.employeeId ? { employeeId: who.employeeId } : { supplierId: who.supplierId! }) });
+    try {
+      const entries = await api<TimeEntry[]>(`/api/v1/team/time?${params}`);
+      if (!entries.length) return toast("No time was recorded for this person last week");
+      const grouped = new Map<string, Row>();
+      for (const e of entries) {
+        const key = [e.customerId, e.projectId, e.itemId, e.billable, e.hourlyRate, e.notes].join("|");
+        const row = grouped.get(key) ?? { ...emptyRow(), customer: e.customerId ?? "", project: e.projectId ?? "", service: e.itemId ?? "", billable: e.billable && prefs.billable, rate: e.hourlyRate == null ? "" : String(Number(e.hourlyRate)), notes: e.notes ?? "" };
+        const i = Math.round((Date.parse(e.activityDate.slice(0, 10)) - Date.parse(from)) / 86_400_000);
+        if (i >= 0 && i < 7) row.hours[i] = formatMinutes(parseDuration(row.hours[i]) + e.durationMinutes);
+        grouped.set(key, row);
+      }
+      setRows([...grouped.values()]);
+      toast(`Copied ${entries.length} ${entries.length === 1 ? "entry" : "entries"} from last week — check them, then save`);
+    } catch (error) {
+      toast((error as Error).message, { error: true });
+    }
   }
-
-  function rowTotal(row: Row) {
-    return days.reduce((sum, d) => sum + parseMinutes(row.hours[d.key] ?? ""), 0);
-  }
-
-  function dayTotal(day: DayKey) {
-    return rows.reduce((sum, r) => sum + parseMinutes(r.hours[day] ?? ""), 0);
-  }
-
-  const grandTotal = rows.reduce((sum, r) => sum + rowTotal(r), 0);
 
   async function save(andNew: boolean) {
-    if (!name) return toast("Choose who did the work", { error: true });
-    const filled = rows.filter((r) => rowTotal(r) > 0);
+    if (!person) return toast("Choose who did the work", { error: true });
+    const filled = rows.filter((r) => rowMinutes(r) > 0);
     if (!filled.length) return toast("Enter some time on at least one day", { error: true });
+    if (filled.some((r) => r.hours.some((h) => h.trim() && !parseDuration(h)))) return toast("Enter time as hh:mm or hours, like 1:30 or 1.5", { error: true });
+    if (filled.some((r) => r.billable && !r.customer)) return toast("Choose the customer for each billable line", { error: true });
+    setBusy(true);
     try {
       await api("/api/v1/team/time/weekly", {
         method: "POST",
         body: JSON.stringify({
-          employeeId: name,
+          ...personPayload(person),
+          weekStart,
           rows: filled.map((r) => ({
             customerId: r.customer || null,
-            service: TIME_SERVICE_OPTIONS.find((o) => o.value === r.service)?.label ?? r.service,
-            billable: r.billable,
+            projectId: r.project || null,
+            itemId: prefs.serviceField ? r.service || null : null,
+            billable: prefs.billable && r.billable,
+            hourlyRate: prefs.billable && r.billable && r.rate.trim() ? Number(r.rate) : null,
             notes: r.notes,
-            days: days.map((d) => ({ date: d.date, durationMinutes: parseMinutes(r.hours[d.key] ?? "") })),
+            days: days.map((d, i) => ({ date: d.date, durationMinutes: parseDuration(r.hours[i] ?? "") })),
           })),
         }),
       });
     } catch (error) {
+      setBusy(false);
       return toast((error as Error).message, { error: true });
     }
+    setBusy(false);
     toast(andNew ? "Timesheet saved — ready for another" : "Timesheet saved");
-    if (andNew) {
-      setRows([emptyRow(), emptyRow(), emptyRow()]);
-      return;
-    }
+    if (andNew) return setRows([emptyRow(), emptyRow(), emptyRow()]);
     close();
   }
 
@@ -135,13 +138,7 @@ export function WeeklyTimesheet() {
           <strong>Weekly timesheet</strong>
         </div>
         <div className="ee-time-top-actions">
-          <button type="button" className="ee-settings-top-link">
-            <BookOpen size={15} strokeWidth={1.5} /> Learn more
-          </button>
-          <button type="button" className="ee-settings-top-link">
-            <MessageSquarePlus size={15} strokeWidth={1.5} /> Give feedback
-          </button>
-          <button type="button" className="ee-icon-btn" aria-label="Settings">
+          <button type="button" className="ee-icon-btn" aria-label="Time settings" title="Time settings" onClick={() => navigate("/settings/time")}>
             <Settings size={18} strokeWidth={1.5} />
           </button>
           <span className="ee-time-sep" />
@@ -155,30 +152,29 @@ export function WeeklyTimesheet() {
         <div className="ee-weekly-controls">
           <label className="field">
             <span>Name</span>
-            <select className="input" value={name} onChange={(e) => setName(e.target.value)}>
-              {nameOptions.map((o) => (
-                <option key={o.value || "n"} value={o.value}>
-                  {o.label}
-                </option>
+            <select className="input" value={person} onChange={(e) => setPerson(e.target.value)}>
+              <option value="">Choose name</option>
+              {["Employees", "Contractors"].map((group) => (
+                <optgroup key={group} label={group}>
+                  {people.filter((p) => p.group === group).map((p) => (
+                    <option key={p.value} value={p.value}>{p.label}</option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </label>
-          <label className="field">
-            <span>Select a week</span>
-            <select className="input" defaultValue={weekLabel}>
-              <option value={weekLabel}>{weekLabel}</option>
-            </select>
-          </label>
-          <div className="ee-weekly-tools">
-            <button type="button" className="ee-icon-btn" aria-label="Export">
-              <Download size={16} strokeWidth={1.5} />
-            </button>
-            <button type="button" className="ee-icon-btn" aria-label="Print">
-              <Printer size={16} strokeWidth={1.5} />
-            </button>
-            <button type="button" className="ee-icon-btn" aria-label="Settings">
-              <Settings size={16} strokeWidth={1.5} />
-            </button>
+          <div className="field">
+            <span>Week</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button type="button" className="ee-icon-btn" aria-label="Previous week" onClick={() => setAnchor((d) => addDays(d, -7))}>
+                <ChevronLeft size={16} />
+              </button>
+              <strong style={{ minWidth: 170, textAlign: "center" }}>{weekLabel(weekStart)}</strong>
+              <button type="button" className="ee-icon-btn" aria-label="Next week" onClick={() => setAnchor((d) => addDays(d, 7))}>
+                <ChevronRight size={16} />
+              </button>
+            </div>
+            <small className="muted">Weeks start on {prefs.firstDay}</small>
           </div>
         </div>
 
@@ -186,100 +182,101 @@ export function WeeklyTimesheet() {
           <div className="ee-weekly-head" role="row">
             <div className="ee-weekly-job-head">Job Details</div>
             <div className="ee-weekly-days-head">
-              {days.map((d) => (
+              {days.map((d, i) => (
                 <div key={d.key} className="ee-weekly-day-head">
                   <span>{d.label}</span>
-                  <span className="ee-weekly-day-sum">{formatMinutes(dayTotal(d.key))}</span>
+                  <span className="ee-weekly-day-sum">{formatMinutes(dayMinutes(i))}</span>
                 </div>
               ))}
             </div>
             <div className="ee-weekly-sum-head">
               <span>Total</span>
-              <span className="ee-weekly-day-sum">{formatMinutes(grandTotal)}</span>
+              <span className="ee-weekly-day-sum">{formatMinutes(grandMinutes)}</span>
             </div>
             <div className="ee-weekly-sum-head">
               <span>Billable</span>
-              <span className="ee-weekly-day-sum">RWF 0.00</span>
+              <span className="ee-weekly-day-sum">{prefs.billable ? rwf(grandAmount) : "—"}</span>
             </div>
             <div className="ee-weekly-trash-col" />
           </div>
 
-          {rows.map((row) => (
-            <div key={row.id} className="ee-weekly-row" role="row">
-              <div className="ee-weekly-job">
-                <label className="field">
-                  <span>Customer</span>
-                  <select
-                    className="input"
-                    value={row.customer}
-                    onChange={(e) => updateRow(row.id, { customer: e.target.value })}
-                  >
-                    {customerChoices.map((o) => (
-                      <option key={o.value || "c"} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field">
-                  <span>Service</span>
-                  <select
-                    className="input"
-                    value={row.service}
-                    onChange={(e) => updateRow(row.id, { service: e.target.value })}
-                  >
-                    {TIME_SERVICE_OPTIONS.map((o) => (
-                      <option key={o.value || "s"} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="ee-time-check">
-                  <input
-                    type="checkbox"
-                    checked={row.billable}
-                    onChange={(e) => updateRow(row.id, { billable: e.target.checked })}
-                  />
-                  <span>Billable (per hour)</span>
-                  <HelpCircle size={14} strokeWidth={1.5} className="ee-time-help" aria-hidden="true" />
-                </label>
-              </div>
-
-              <div className="ee-weekly-hours">
-                <div className="ee-weekly-hour-inputs">
-                  {days.map((d) => (
-                    <input
-                      key={d.key}
-                      className="input ee-weekly-hour"
-                      value={row.hours[d.key] ?? ""}
-                      onChange={(e) => setHour(row.id, d.key, e.target.value)}
-                      placeholder="hh:mm"
-                      aria-label={`${d.label} hours`}
-                    />
-                  ))}
+          {rows.map((row) => {
+            const suggested = defaultRate(rates, services, row.customer, row.service);
+            const customerProjects = projects.filter((p) => !row.customer || p.customerId === row.customer);
+            return (
+              <div key={row.id} className="ee-weekly-row" role="row">
+                <div className="ee-weekly-job">
+                  <label className="field">
+                    <span>Customer</span>
+                    <select className="input" value={row.customer} onChange={(e) => updateRow(row.id, { customer: e.target.value, project: "" })}>
+                      <option value="">Choose customer</option>
+                      {customers.map((c) => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  {customerProjects.length ? (
+                    <label className="field">
+                      <span>Project</span>
+                      <select
+                        className="input"
+                        value={row.project}
+                        onChange={(e) => {
+                          const owner = projects.find((p) => p.id === e.target.value)?.customerId;
+                          updateRow(row.id, { project: e.target.value, ...(owner ? { customer: owner } : {}) });
+                        }}
+                      >
+                        <option value="">No project</option>
+                        {customerProjects.map((p) => (
+                          <option key={p.id} value={p.id}>{p.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                  {prefs.serviceField ? (
+                    <label className="field">
+                      <span>Service</span>
+                      <select className="input" value={row.service} onChange={(e) => updateRow(row.id, { service: e.target.value })}>
+                        <option value="">Select service</option>
+                        {services.map((s) => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                  {prefs.billable ? (
+                    <>
+                      <label className="ee-time-check">
+                        <input type="checkbox" checked={row.billable} onChange={(e) => updateRow(row.id, { billable: e.target.checked })} />
+                        <span>Billable (per hour)</span>
+                      </label>
+                      {row.billable ? (
+                        <label className="field">
+                          <span>Hourly rate</span>
+                          <input className="input" inputMode="decimal" value={row.rate} onChange={(e) => updateRow(row.id, { rate: e.target.value })} placeholder={suggested != null ? String(suggested) : "Rate"} />
+                        </label>
+                      ) : null}
+                    </>
+                  ) : null}
                 </div>
-                <textarea
-                  className="input ee-weekly-notes"
-                  value={row.notes}
-                  onChange={(e) => updateRow(row.id, { notes: e.target.value })}
-                  placeholder="Notes"
-                  rows={2}
-                />
-              </div>
 
-              <div className="ee-weekly-row-total">{formatMinutes(rowTotal(row))}</div>
-              <div className="ee-weekly-row-bill">RWF 0.00</div>
-              <button
-                type="button"
-                className="ee-icon-btn ee-weekly-trash"
-                aria-label="Delete line"
-                onClick={() => setRows((list) => (list.length > 1 ? list.filter((r) => r.id !== row.id) : list))}
-              >
-                <Trash2 size={16} strokeWidth={1.5} />
-              </button>
-            </div>
-          ))}
+                <div className="ee-weekly-hours">
+                  <div className="ee-weekly-hour-inputs">
+                    {days.map((d, i) => (
+                      <input key={d.key} className="input ee-weekly-hour" value={row.hours[i] ?? ""} onChange={(e) => setHour(row.id, i, e.target.value)} placeholder="hh:mm" aria-label={`${d.label} hours`} />
+                    ))}
+                  </div>
+                  <textarea className="input ee-weekly-notes" value={row.notes} onChange={(e) => updateRow(row.id, { notes: e.target.value })} placeholder="Notes" rows={2} maxLength={2000} />
+                </div>
+
+                <div className="ee-weekly-row-total">{formatMinutes(rowMinutes(row))}</div>
+                <div className="ee-weekly-row-bill">{prefs.billable && row.billable ? rwf(rowAmount(row)) : "—"}</div>
+                <button type="button" className="ee-icon-btn ee-weekly-trash" aria-label="Delete line" onClick={() => setRows((list) => (list.length > 1 ? list.filter((r) => r.id !== row.id) : [emptyRow()]))}>
+                  <Trash2 size={16} strokeWidth={1.5} />
+                </button>
+              </div>
+            );
+          })}
         </div>
 
         <div className="ee-weekly-line-actions">
@@ -296,21 +293,16 @@ export function WeeklyTimesheet() {
         <button type="button" className="btn ee-btn-outline-blue" onClick={close}>
           Cancel
         </button>
-        <button type="button" className="ee-link-btn" onClick={() => toast("Copied last timesheet")}>
+        <button type="button" className="ee-link-btn" onClick={() => void copyLast()}>
           Copy last timesheet
         </button>
         <div className="ee-time-foot-right">
-          <button type="button" className="btn ee-btn-outline-blue" onClick={() => save(false)}>
-            Save
+          <button type="button" className="btn ee-btn-outline-blue" disabled={busy || !prefs.loaded} onClick={() => save(false)}>
+            {busy ? "Saving…" : "Save"}
           </button>
-          <div className="ee-split-btn">
-            <button type="button" className="btn btn-primary" onClick={() => save(true)}>
-              Save and new
-            </button>
-            <button type="button" className="btn btn-primary ee-split-caret" aria-label="More save options">
-              <ChevronDown size={16} />
-            </button>
-          </div>
+          <button type="button" className="btn btn-primary" disabled={busy || !prefs.loaded} onClick={() => save(true)}>
+            Save and new
+          </button>
         </div>
       </footer>
     </div>

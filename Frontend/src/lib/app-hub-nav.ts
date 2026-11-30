@@ -91,7 +91,7 @@ export const CUSTOMER_HUB_ITEMS: readonly HubItem[] = [
 export const TEAM_HUB_ITEMS: readonly HubItem[] = [
   { id: "team-overview", label: "Overview", to: "/employees" },
   { id: "employees", label: "Employees", to: "/employees", match: ["/employees"] },
-  { id: "time-tracking", label: "Time tracking", to: "/time/weekly", match: ["/time"] },
+  { id: "time-tracking", label: "Time tracking", to: "/time", match: ["/time"] },
   { id: "payroll", label: "Payroll", to: "/employees" },
 ];
 

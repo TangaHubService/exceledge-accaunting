@@ -39,7 +39,7 @@ export const REPORT_SECTIONS: ReportSection[] = [
     left: [R("Accounts receivable ageing summary", "/reports/ageing"), R("Accounts receivable ageing detail", "/reports/ageing"), R("Collections Report"), R("Customer Balance Summary"), R("Customer Balance Detail"), R("Invoice List")],
     right: [R("Invoices and Received Payments"), R("Open Invoices"), R("Statement List"), R("Terms List"), R("Unbilled charges"), R("Unbilled time")],
   },
-  { title: "Projects", left: [R("Project Profitability Summary")], right: [] },
+  { title: "Projects", left: [R("Project Profitability Summary")], right: [R("Customer profitability")] },
   {
     title: "Inventory",
     left: [R("Inventory Valuation Detail", "/reports/inventory-valuation"), R("Inventory Valuation Summary", "/reports/inventory-valuation"), R("Open Purchase Order Detail")],
@@ -63,7 +63,7 @@ export const REPORT_SECTIONS: ReportSection[] = [
     right: [R("Profit and Loss by Month"), R("Profit and Loss Comparison", INCOME), ...PL_MORE, R("Recent Transactions", "/banking/transactions"), R("Reconciliation Reports", "/banking/reconciliation"), R("Trial Balance", "/reports/trial-balance"), R("Adjusted Trial Balance", "/reports/trial-balance"), R("Transaction Detail by Account", "/ledger"), R("Transaction List by Date", "/ledger"), R("Transaction List with Splits", "/ledger")],
   },
   { title: "Payroll", learnMore: "Learn more about Payroll", left: [R("Employee Contact List", "/employees"), R("Recent/Edited Time Activities"), R("Time Activities by Employee Detail")], right: [] },
-  { title: "Time", badge: "NEW", left: [R("Timesheet Detail by Employee", "/time/weekly"), R("Time Summary by Pay Type")], right: [] },
+  { title: "Time", badge: "NEW", left: [R("Time list", "/time"), R("Time Activities by Employee Detail"), R("Time Summary by Pay Type")], right: [R("Unbilled time"), R("Billed time"), R("Time by customer")] },
 ];
 
 export function reportHref(entry: ReportEntry) {

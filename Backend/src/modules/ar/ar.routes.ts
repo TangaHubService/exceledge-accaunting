@@ -42,7 +42,7 @@ const invoiceExtrasBody = {
   tags: z.array(z.string().max(30)).max(10).optional(),
   deliveryStatus: z.enum(["PRINT_LATER", "SEND_LATER", "NONE"]).optional(),
 };
-const invoiceLines = z.array(documentLines.element.extend({ recognitionMonths: z.number().int().min(1).max(120).nullish(), recognitionStart: z.string().nullish(), billableLineId: z.string().nullish() })).min(1).max(200);
+const invoiceLines = z.array(documentLines.element.extend({ recognitionMonths: z.number().int().min(1).max(120).nullish(), recognitionStart: z.string().nullish(), billableLineId: z.string().nullish(), timeActivityId: z.string().nullish() })).min(1).max(200);
 
 const customerType = z.enum([
   "CASH",
@@ -602,7 +602,7 @@ arRouter.post("/credit-notes", requireCapability("ar:manage"), async (req: Authe
 arRouter.put("/invoices/:id", requireCapability("ar:manage"), async (req: AuthedRequest, res) => {
   try {
     const body = z
-      .object({ invoiceDate: isoDay, dueDate: isoDay.optional(), description: z.string().trim().max(1000).optional(), lines: documentLines, updatedAt: z.string().optional(), creditOverride: z.boolean().optional() })
+      .object({ invoiceDate: isoDay, dueDate: isoDay.optional(), description: z.string().trim().max(1000).optional(), lines: z.array(documentLines.element.extend({ billableLineId: z.string().nullish(), timeActivityId: z.string().nullish() })).min(1).max(200), updatedAt: z.string().optional(), creditOverride: z.boolean().optional() })
       .parse(req.body);
     res.json({ success: true, data: await inTransaction(() => ar.editInvoice(req.companyId!, req.params.id, body, actor(req, body.creditOverride))) });
   } catch (e) {

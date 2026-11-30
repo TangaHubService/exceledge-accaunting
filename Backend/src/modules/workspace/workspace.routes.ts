@@ -52,12 +52,16 @@ teamRouter.get(
   "/time",
   handle((req) => {
     const q = z.object({ from: isoDay.optional(), to: isoDay.optional() }).parse({ from: str(req.query.from), to: str(req.query.to) });
-    return team.listTime(req.companyId!, { ...q, employeeId: str(req.query.employeeId), projectId: str(req.query.projectId) });
+    const status = z.enum(["unbilled", "billed", "nonbillable"]).optional().parse(str(req.query.status));
+    return team.listTime(req.companyId!, { ...q, status, employeeId: str(req.query.employeeId), supplierId: str(req.query.supplierId), customerId: str(req.query.customerId), projectId: str(req.query.projectId) });
   }),
 );
+teamRouter.get("/time/:id", handle((req) => team.getTime(req.companyId!, req.params.id)));
 teamRouter.post("/time", handle((req) => team.createTime(req.companyId!, team.timeBody.parse(req.body), actorOf(req)), 201));
 teamRouter.post("/time/weekly", handle((req) => team.createWeekly(req.companyId!, team.weeklyBody.parse(req.body), actorOf(req)), 201));
-teamRouter.delete("/time/:id", manageTeam, handle((req) => team.deleteTime(req.companyId!, req.params.id, actorOf(req))));
+// The person who entered the time, or a team manager, may change or delete it until it is billed.
+teamRouter.put("/time/:id", handle((req) => team.updateTime(req.companyId!, req.params.id, team.timeBody.parse(req.body), actorOf(req))));
+teamRouter.delete("/time/:id", handle((req) => team.deleteTime(req.companyId!, req.params.id, actorOf(req))));
 
 /* ── Workspace: the whole-company transaction list and saved screen state ─────── */
 

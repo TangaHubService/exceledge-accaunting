@@ -112,6 +112,7 @@ import { ReportViewer } from "./pages/reports/ReportViewer";
 import { ReportsSettings } from "./pages/settings/ReportsSettings";
 import { SalesSettings } from "./pages/settings/SalesSettings";
 import { TimeSettings } from "./pages/settings/TimeSettings";
+import { TimeActivities } from "./pages/TimeActivities";
 import { UsageSettings } from "./pages/settings/UsageSettings";
 import { WalletSettings } from "./pages/settings/WalletSettings";
 
@@ -174,8 +175,9 @@ const ROUTES: Route[] = [
   { pattern: "/customers/import", needs: "ar:manage", render: () => <ImportCustomers /> },
   { pattern: "/customers/:id", needs: "ar:view", render: (p) => <CustomerDetail id={p.id} /> },
   { pattern: "/employees", needs: "setup:view", render: () => <Employees /> },
-  { pattern: "/time/single", needs: "setup:view", render: () => <SingleTimeActivity /> },
-  { pattern: "/time/weekly", needs: "setup:view", render: () => <WeeklyTimesheet /> },
+  { pattern: "/time", needs: "team:view", render: () => <TimeActivities /> },
+  { pattern: "/time/single", needs: "team:view", render: () => <SingleTimeActivity /> },
+  { pattern: "/time/weekly", needs: "team:view", render: () => <WeeklyTimesheet /> },
   { pattern: "/invoices", needs: "ar:view", render: () => <Invoices /> },
   { pattern: "/suppliers/import", needs: "ap:manage", render: () => <ImportSuppliers /> },
   { pattern: "/suppliers", needs: "ap:view", render: () => <Suppliers /> },
