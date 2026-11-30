@@ -8,7 +8,8 @@ import {
   requireCapability,
   resolveCompany,
 } from "../../middleware/auth";
-import { inTransaction } from "../../lib/prisma";
+import { inTransaction, prisma } from "../../lib/prisma";
+import { salesPrefs } from "../../lib/company-settings";
 import { documentLines, notFoundStatus, periodQuery, sendPdf } from "../../lib/http-documents";
 import { exportFormat, sendReport } from "../../lib/report-export";
 import * as print from "../print/print.service";
@@ -32,6 +33,16 @@ function actor(req: AuthedRequest, creditOverride?: boolean) {
     meta: getRequestMeta(req),
   };
 }
+
+/** Invoice fields that Sales settings turn on; the service refuses them while the setting is off. */
+const invoiceExtrasBody = {
+  shipTo: z.string().max(500).nullish(),
+  shipVia: z.string().max(80).nullish(),
+  shipDate: z.string().nullish(),
+  tags: z.array(z.string().max(30)).max(10).optional(),
+  deliveryStatus: z.enum(["PRINT_LATER", "SEND_LATER", "NONE"]).optional(),
+};
+const invoiceLines = z.array(documentLines.element.extend({ recognitionMonths: z.number().int().min(1).max(120).nullish(), recognitionStart: z.string().nullish() })).min(1).max(200);
 
 const customerType = z.enum([
   "CASH",
@@ -442,6 +453,8 @@ arRouter.get("/invoices", async (req: AuthedRequest, res) => {
         q: z.string().max(100).optional(),
         page: z.coerce.number().int().min(1).optional(),
         pageSize: z.coerce.number().int().min(1).max(500).optional(),
+        tag: z.string().max(30).optional(),
+        delivery: z.enum(["PRINT_LATER", "SEND_LATER"]).optional(),
       })
       .parse(req.query);
     res.json({ success: true, data: await ar.listInvoices(req.companyId!, query) });
@@ -487,6 +500,8 @@ arRouter.delete("/applications/:kind/:id", requireCapability("ar:manage"), async
 arRouter.get("/invoices/:id/pdf", async (req: AuthedRequest, res) => {
   try {
     sendPdf(res, await print.invoicePdf(req.companyId!, req.params.id));
+    // Printed, so it leaves the "print later" list.
+    await prisma.arInvoice.updateMany({ where: { id: req.params.id, companyId: req.companyId!, deliveryStatus: "PRINT_LATER" }, data: { deliveryStatus: "PRINTED" } });
   } catch (e) {
     res.status(404).json({ success: false, error: (e as Error).message });
   }
@@ -500,15 +515,32 @@ arRouter.post("/invoices", requireCapability("ar:manage"), async (req: AuthedReq
         invoiceDate: z.string(),
         dueDate: z.string().optional(),
         net: z.number().positive().optional(),
-        lines: documentLines.optional(),
+        
         tax: z.number().min(0).optional(),
         discount: z.number().min(0).optional(),
         description: z.string().optional(),
         currency: z.string().optional(),
+        invoiceNumber: z.string().max(40).optional(),
         creditOverride: z.boolean().optional(),
+        ...invoiceExtrasBody,
+        lines: invoiceLines.optional(),
+        /** Money taken when the invoice is raised (Sales settings: deposit); posted as a receipt applied to it. */
+        deposit: z.object({ amount: z.number().positive(), method: z.enum(["CASH", "BANK", "MOBILE_MONEY", "CARD", "CHEQUE"]), financialAccountId: z.string().optional(), reference: z.string().max(60).optional() }).optional(),
       })
       .parse(req.body);
-    const data = await inTransaction(() => ar.createInvoice(req.companyId!, body, actor(req, body.creditOverride)));
+    const { deposit, ...input } = body;
+    const data = await inTransaction(async () => {
+      const invoice = await ar.createInvoice(req.companyId!, input, actor(req, body.creditOverride));
+      if (!deposit) return invoice;
+      if (!(await salesPrefs(req.companyId!)).deposit) throw new Error("Turn on deposits in Sales settings to take a deposit on an invoice");
+      if (deposit.amount > Number(invoice.gross) + 0.005) throw new Error("The deposit can't be more than the invoice total");
+      const receipt = await ar.createReceipt(
+        req.companyId!,
+        { customerId: invoice.customerId, receiptDate: invoice.invoiceDate, amount: deposit.amount, method: deposit.method, currency: invoice.currency, exchangeRate: Number(invoice.exchangeRate), financialAccountId: deposit.financialAccountId, reference: deposit.reference || `Deposit on ${invoice.invoiceNumber}`, allocations: [{ invoiceId: invoice.id, amount: deposit.amount }] },
+        actor(req),
+      );
+      return { ...invoice, deposit: { receiptId: receipt.id, receiptNumber: receipt.receiptNumber, amount: deposit.amount } };
+    });
     res.status(201).json({ success: true, data });
   } catch (e) {
     res.status(400).json({ success: false, error: (e as Error).message });

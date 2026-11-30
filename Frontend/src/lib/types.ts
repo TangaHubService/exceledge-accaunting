@@ -407,6 +407,8 @@ export type ArInvoiceRow = {
   outstanding: number;
   sourceModule: string | null;
   description: string | null;
+  tags?: string[];
+  deliveryStatus?: "PRINT_LATER" | "SEND_LATER" | "PRINTED" | "SENT" | null;
 };
 
 export type ArInvoiceList = {

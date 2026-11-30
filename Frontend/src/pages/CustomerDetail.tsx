@@ -18,6 +18,7 @@ import { amount, date, dateTime, humanize, plural, toNumber } from "../lib/forma
 import { usePagedResource } from "../lib/pagination";
 import { Link, navigate, setQueryParam, useLocation } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
+import { usePreferences } from "../lib/preferences";
 import type {
   ArDeposit,
   Customer,
@@ -1083,6 +1084,8 @@ const COMMERCIAL_LABEL: Record<string, string> = {
   DELAYED_CREDIT: "Delayed credit",
 };
 
+type ProgressLine = { lineId: string; description: string; quantity: number; billed: number; remaining: number; billedPercent: number };
+
 function CommercialDrawer({
   id,
   manage,
@@ -1102,7 +1105,33 @@ function CommercialDrawer({
   const [busy, setBusy] = useState(false);
   const d = doc.data;
   const rule = d ? CONVERT[d.kind] : undefined;
-  const canConvert = manage && d && rule && rule.statuses.includes(d.status);
+  const progressPrefs = usePreferences("sales-progress", { partial: false });
+  const quote = d && (d.kind === "ESTIMATE" || d.kind === "PROPOSAL") && (d.status === "PENDING" || d.status === "ACCEPTED");
+  const canProgress = Boolean(manage && quote && progressPrefs.values.partial === true);
+  const progress = useResource<ProgressLine[]>(canProgress ? `/api/v1/sales/estimates/${id}/progress` : null);
+  const partlyBilled = (progress.data ?? []).some((l) => l.billed > 0);
+  const canConvert = manage && d && rule && rule.statuses.includes(d.status) && !partlyBilled;
+  const [percents, setPercents] = useState<Record<string, string>>({});
+
+  async function progressInvoice() {
+    const lines = Object.entries(percents)
+      .map(([lineId, p]) => ({ lineId, percent: Number(p) }))
+      .filter((l) => l.percent > 0);
+    if (!lines.length) return toast("Enter a percentage for at least one line", { error: true });
+    setBusy(true);
+    try {
+      const res = await api<{ invoice: { id: string; invoiceNumber: string }; complete: boolean }>(`/api/v1/sales/estimates/${id}/progress-invoice`, { method: "POST", body: JSON.stringify({ lines }) });
+      toast(`Progress invoice ${res.invoice.invoiceNumber} posted${res.complete ? "; the estimate is now fully billed" : ""}`);
+      setPercents({});
+      doc.reload();
+      progress.reload();
+      onChanged();
+    } catch (e) {
+      toast((e as Error).message, { error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function convert() {
     if (!d || !rule) return;
@@ -1160,9 +1189,46 @@ function CommercialDrawer({
                 ? "Recorded for later. It doesn't change the balance until it's added to an invoice or credit note."
                 : "Not posted. It doesn't change the customer's balance until it becomes an invoice."}
             </p>
+            {canProgress && progress.data ? (
+              <section style={{ margin: "12px 0" }}>
+                <h3 className="small strong">Progress invoice</h3>
+                <p className="muted small">Bill a percentage of each line. The estimate stays open until every line is billed in full.</p>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Line</th>
+                      <th className="num">Billed</th>
+                      <th className="num">Bill now (%)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {progress.data.map((l) => (
+                      <tr key={l.lineId}>
+                        <td>{l.description}</td>
+                        <td className="num">{l.billedPercent}%</td>
+                        <td className="num">
+                          <input
+                            className="input"
+                            style={{ width: 80, textAlign: "right" }}
+                            aria-label={`Percent of ${l.description} to bill`}
+                            inputMode="decimal"
+                            disabled={l.remaining <= 0}
+                            value={percents[l.lineId] ?? ""}
+                            onChange={(e) => setPercents({ ...percents, [l.lineId]: e.target.value.replace(/[^\d.]/g, "") })}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void progressInvoice()}>
+                  {busy ? "Posting…" : "Create progress invoice"}
+                </button>
+              </section>
+            ) : null}
             {x.convertedToId && x.convertedToNumber && (
               <p className="small">
-                Converted to{" "}
+                {x.status === "CONVERTED" ? "Converted to" : "Last billed on"}{" "}
                 {x.convertedToType === "ArInvoice" ? (
                   <button type="button" className="link-button" onClick={() => onOpenInvoice(x.convertedToId!)}>
                     invoice {x.convertedToNumber}

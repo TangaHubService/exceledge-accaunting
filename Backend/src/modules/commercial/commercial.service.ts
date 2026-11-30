@@ -353,6 +353,7 @@ export async function convertDocument(companyId: string, id: string, input: z.in
     if (input.target === "BILL") return billPurchaseOrder(companyId, doc, input, date, actor);
 
     if (!doc.customerId) throw new Error("Add this lead as a customer before converting");
+    if (doc.lines.some((l) => Number(l.billedQuantity) > 0.00005) && (doc.kind === "ESTIMATE" || doc.kind === "PROPOSAL")) throw new HttpError(409, "Part of this estimate is already billed; bill the rest with a progress invoice");
     let result: { id: string; number: string; type: string };
     if (input.target === "INVOICE") {
       const invoice = await ar.createInvoice(companyId, { customerId: doc.customerId, invoiceDate: date, dueDate: input.dueDate, currency: doc.currency, description: doc.memo ?? undefined, lines }, actor);

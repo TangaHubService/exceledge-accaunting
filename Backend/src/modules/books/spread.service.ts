@@ -38,7 +38,7 @@ export function portion(total: number, months: number, sequence: number) {
 /** The last day of the schedule's nth month. */
 export const monthEnd = (start: Date, sequence: number) => new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + sequence, 0));
 
-export async function createSpread(companyId: string, input: z.infer<typeof spreadBody>, actor: Actor) {
+export async function createSpread(companyId: string, input: z.infer<typeof spreadBody>, actor: Actor, source?: { sourceDocumentType: string; sourceDocumentId: string }) {
   const accounts = await prisma.account.findMany({ where: { companyId, id: { in: [input.debitAccountId, input.creditAccountId] }, isActive: true } });
   const debit = accounts.find((a) => a.id === input.debitAccountId);
   const credit = accounts.find((a) => a.id === input.creditAccountId);
@@ -52,7 +52,7 @@ export async function createSpread(companyId: string, input: z.infer<typeof spre
     if (a.isTaxAccount) throw new Error(`${a.code} ${a.name} is a tax account and can't be used here`);
   }
   if (input.total / input.months < 0.01) throw new Error("The amount is too small for that many months");
-  const row = await prisma.spreadSchedule.create({ data: { ...input, companyId, startDate: new Date(`${input.startDate}T00:00:00Z`), createdByErpUserId: actor.erpUserId } });
+  const row = await prisma.spreadSchedule.create({ data: { ...input, ...source, companyId, startDate: new Date(`${input.startDate}T00:00:00Z`), createdByErpUserId: actor.erpUserId } });
   await writeAudit({ companyId, erpUserId: actor.erpUserId ?? 0, erpRole: actor.erpRole, action: "CREATE", entityType: "SpreadSchedule", entityId: row.id, afterJson: { ...input } });
   return row;
 }

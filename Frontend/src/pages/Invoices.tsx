@@ -15,8 +15,8 @@ import { Link, setQueryParam, useLocation, navigate } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 import type { ArInvoiceDetail, ArInvoiceList, ArInvoiceRow, Customer, InvoiceApplications } from "../lib/types";
 
-type Show = "OPEN" | "OVERDUE" | "PAID" | "ALL";
-const SHOWS: Show[] = ["OPEN", "OVERDUE", "PAID", "ALL"];
+type Show = "OPEN" | "OVERDUE" | "PAID" | "ALL" | "SEND_LATER" | "PRINT_LATER";
+const SHOWS: Show[] = ["OPEN", "OVERDUE", "PAID", "ALL", "SEND_LATER", "PRINT_LATER"];
 
 export function Invoices() {
   const { can, api } = useSession();
@@ -27,6 +27,7 @@ export function Invoices() {
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
   const [from, setFrom] = useState("");
+  const [tag, setTag] = useState("");
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
@@ -43,9 +44,13 @@ export function Invoices() {
     const timer = setTimeout(() => setQ(search.trim()), 300);
     return () => clearTimeout(timer);
   }, [search]);
-  useEffect(() => setPage(1), [show, q, from, to, pageSize]);
+  useEffect(() => setPage(1), [show, q, from, to, pageSize, tag]);
 
-  const params = new URLSearchParams({ status: show, page: String(page), pageSize: String(pageSize) });
+  // "To send" and "To print" are the queues the preferred delivery method fills.
+  const queue = show === "SEND_LATER" || show === "PRINT_LATER" ? show : null;
+  const params = new URLSearchParams({ status: queue ? "ALL" : show, page: String(page), pageSize: String(pageSize) });
+  if (queue) params.set("delivery", queue);
+  if (tag.trim()) params.set("tag", tag.trim());
   if (q) params.set("q", q);
   if (from) params.set("from", from);
   if (to) params.set("to", to);
@@ -64,6 +69,8 @@ export function Invoices() {
         <>
           <span className="strong nowrap">{r.invoiceNumber}</span>
           {r.description && <span className="sub">{r.description}</span>}
+          {r.tags?.length ? <span className="sub">{r.tags.map((t) => `#${t}`).join(" ")}</span> : null}
+          {r.deliveryStatus === "SEND_LATER" ? <Badge tone="warning">To send</Badge> : r.deliveryStatus === "PRINT_LATER" ? <Badge tone="warning">To print</Badge> : null}
         </>
       ),
     },
@@ -119,6 +126,8 @@ export function Invoices() {
     ["OVERDUE", "Overdue"],
     ["PAID", "Paid"],
     ["ALL", "All"],
+    ["SEND_LATER", "To send"],
+    ["PRINT_LATER", "To print"],
   ];
 
   return (
@@ -147,6 +156,7 @@ export function Invoices() {
         <input className="input search" type="search" placeholder="Search invoice, customer or description" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search invoices" />
         <input className="input" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} aria-label="Invoice date from" />
         <input className="input" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="Invoice date to" />
+        <input className="input" style={{ maxWidth: 140 }} type="search" placeholder="Tag" value={tag} onChange={(e) => setTag(e.target.value)} aria-label="Filter by tag" />
         <div className="segmented" role="group" aria-label="Filter invoices">
           {filters.map(([key, label]) => (
             <button key={key} type="button" className={show === key ? "on" : ""} onClick={() => setQueryParam("show", key === "OPEN" ? null : key.toLowerCase())}>

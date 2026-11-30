@@ -139,6 +139,7 @@ model Company {
   arDeposits            ArDeposit[]
   arRefunds             ArRefund[]
   spreadSchedules       SpreadSchedule[]
+  priceRules            PriceRule[]
   customFields          CustomField[]
   workflowRules         WorkflowRule[]
   receiptInbox          ReceiptInboxItem[]
@@ -1140,6 +1141,14 @@ model ArInvoice {
   sourceDocumentType   String?
   sourceDocumentId     String?
   sourceDocumentNumber String?
+  /// PRINT_LATER or SEND_LATER until printed or emailed, then PRINTED or SENT (Sales settings: preferred delivery method)
+  deliveryStatus       String?
+  shipTo               String?
+  shipVia              String?
+  shipDate             DateTime?
+  tags                 String[]         @default([])
+  /// The estimate this progress invoice bills part of
+  estimateId           String?
   createdByErpUserId   Int?
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
@@ -1152,6 +1161,7 @@ model ArInvoice {
   creditApplications ArCreditApplication[]
 
   @@unique([companyId, invoiceNumber])
+  @@index([companyId, estimateId])
   @@index([companyId, customerId, status])
   @@index([companyId, dueDate])
   @@index([companyId, sourceDocumentType, sourceDocumentId])
@@ -1173,6 +1183,12 @@ model ArInvoiceLine {
   accountId   String?
   /// Product or service sold, for sales by product
   itemId      String?
+  /// Estimate line this progress invoice line bills, and the quantity of it billed
+  estimateLineId  String?
+  estimateQuantity Decimal? @db.Decimal(18, 4)
+  /// Revenue recognised over this many months from recognitionStart, through a deferred income schedule
+  recognitionMonths Int?
+  recognitionStart  DateTime?
 
   invoice ArInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
 
@@ -4258,6 +4274,9 @@ model SpreadSchedule {
   /// ACTIVE, DONE or STOPPED
   status             String   @default("ACTIVE")
   lastError          String?
+  /// The document that created it, such as an invoice deferring revenue
+  sourceDocumentType String?
+  sourceDocumentId   String?
   createdByErpUserId Int?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
@@ -4266,7 +4285,28 @@ model SpreadSchedule {
   postings SpreadPosting[]
 
   @@index([companyId, status])
+  @@index([companyId, sourceDocumentType, sourceDocumentId])
   @@map("spread_schedules")
+}
+
+/// Sales settings price rules: a percentage on the sales price for a customer, an item, or both
+model PriceRule {
+  id                 String   @id @default(cuid())
+  companyId          String
+  name               String
+  customerId         String?
+  itemId             String?
+  /// Negative lowers the price (a discount), positive raises it
+  percent            Decimal  @db.Decimal(9, 4)
+  isActive           Boolean  @default(true)
+  createdByErpUserId Int?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, isActive])
+  @@map("price_rules")
 }
 
 model SpreadPosting {

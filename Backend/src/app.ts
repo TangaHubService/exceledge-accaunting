@@ -5,6 +5,7 @@ import "express-async-errors";
 import { env } from "./config/env";
 import { apRouter } from "./modules/ap/ap.routes";
 import { arRouter } from "./modules/ar/ar.routes";
+import { publicRouter, salesRouter } from "./modules/ar/sales-settings.routes";
 import { auditRouter } from "./modules/audit/audit.routes";
 import { coaRouter } from "./modules/coa/coa.routes";
 import { exceptionsRouter, integrationRouter } from "./modules/integration/integration.routes";
@@ -63,6 +64,8 @@ export function createApp() {
     ["/api/v1/setup", setupRouter],
     ["/api/v1/coa", coaRouter],
     ["/api/v1/ar", arRouter],
+    ["/api/v1/sales", salesRouter],
+    ["/api/v1/public", publicRouter],
     ["/api/v1/ap", apRouter],
     ["/api/v1/inventory", inventoryRouter],
     ["/api/v1/banking", bankingRouter],

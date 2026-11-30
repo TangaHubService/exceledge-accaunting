@@ -397,11 +397,13 @@ export async function itemPickerOptions(companyId: string) {
       purchaseCost: true,
       expenseAccountId: true,
       purchaseTaxCode: true,
+      balances: { select: { quantity: true } },
     },
     orderBy: { name: "asc" },
     take: 5000,
   });
-  return rows.map((r) => ({ ...r, salesPrice: num(r.salesPrice), purchaseCost: num(r.purchaseCost) }));
+  // Quantity on hand is the ERP's, as last reported; sales forms only show it.
+  return rows.map(({ balances, ...r }) => ({ ...r, salesPrice: num(r.salesPrice), purchaseCost: num(r.purchaseCost), onHand: r.type === "INVENTORY" ? Math.round(balances.reduce((t, b) => t + Number(b.quantity), 0) * 10000) / 10000 : null }));
 }
 
 export async function getItem(companyId: string, id: string) {

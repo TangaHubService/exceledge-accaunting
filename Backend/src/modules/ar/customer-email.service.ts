@@ -8,6 +8,8 @@ import { money } from "../../lib/documents";
 import { writeAudit } from "../audit/audit.service";
 import * as print from "../print/print.service";
 import { getInvoice } from "./ar.service";
+import { salesPrefs } from "../../lib/company-settings";
+import { invoiceLink } from "./sales-settings.service";
 
 type Actor = { erpUserId?: number; erpRole?: string; meta?: { ipAddress?: string; userAgent?: string } };
 
@@ -68,6 +70,10 @@ export async function emailInvoice(
   const currency = invoice.currency;
   const overdueDays = Math.floor((Date.now() - invoice.dueDate.getTime()) / 86_400_000);
   const reminder = Boolean(input.reminder);
+  // Sales settings, Online delivery: a PDF attachment (the default), a link the customer opens, or both.
+  const format = (await salesPrefs(companyId)).emailFormat;
+  const withLink = format !== "PDF attachment";
+  const withPdf = format !== "Link only";
   if (reminder && outstanding <= 0.005) throw new Error(`Invoice ${invoice.invoiceNumber} is paid; there's nothing to remind about`);
   const subject =
     input.subject?.trim() ||
@@ -84,12 +90,15 @@ export async function emailInvoice(
     `Balance due: ${fmt(outstanding, currency)}`,
     `Due date: ${day(invoice.dueDate)}`,
     "",
+    ...(withLink ? [`View or download the invoice: ${invoiceLink(invoice.id)}`, ""] : []),
     reminder ? "If you have already paid, please ignore this message and accept our thanks." : "Thank you for your business.",
     "",
     sender.name,
   ].join("\n");
-  const pdf = await print.invoicePdf(companyId, invoiceId);
-  const sent = await sendMail({ to, cc, replyTo: sender.replyTo, fromName: sender.name, subject, text, attachments: [{ filename: pdf.filename, content: pdf.pdf, contentType: "application/pdf" }] });
+  const pdf = withPdf ? await print.invoicePdf(companyId, invoiceId) : null;
+  const sent = await sendMail({ to, cc, replyTo: sender.replyTo, fromName: sender.name, subject, text, attachments: pdf ? [{ filename: pdf.filename, content: pdf.pdf, contentType: "application/pdf" }] : [] });
+  // Sent, so it leaves the "send later" list.
+  if (!reminder) await prisma.arInvoice.updateMany({ where: { id: invoice.id, companyId }, data: { deliveryStatus: "SENT" } });
   await record(companyId, invoice.customerId, actor, { kind: reminder ? "REMINDER" : "INVOICE", documentNumber: invoice.invoiceNumber, to, subject });
   return { ...sent, to, subject };
 }

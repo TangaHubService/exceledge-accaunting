@@ -1,6 +1,9 @@
+import { roundMoney } from "@exceledge/accounting-domain";
 import { prisma } from "../../lib/prisma";
 import { pdfDate, pdfMoney, renderPdf, type PdfBlock } from "../../lib/pdf";
-import { money } from "../../lib/documents";
+import { companySettings, salesPrefs } from "../../lib/company-settings";
+import { functionalCurrencyOf, money } from "../../lib/documents";
+import { agedBalances } from "../books/ageing.service";
 import { printedFields } from "../workspace/custom-fields.service";
 import * as ar from "../ar/ar.service";
 import * as ap from "../ap/ap.service";
@@ -47,6 +50,9 @@ export async function invoicePdf(companyId: string, invoiceId: string): Promise<
         ["Customer", `${c.name} (${c.code})`],
         ...(c.tin && !style.hideCustomerTin ? ([["Customer TIN", c.tin]] as Array<[string, string]>) : []),
         ...(c.physicalAddress ? ([["Address", c.physicalAddress]] as Array<[string, string]>) : []),
+        ...(invoice.shipTo ? ([["Ship to", invoice.shipTo]] as Array<[string, string]>) : []),
+        ...(invoice.shipVia ? ([["Ship via", invoice.shipVia]] as Array<[string, string]>) : []),
+        ...(invoice.shipDate ? ([["Ship date", pdfDate(invoice.shipDate)]] as Array<[string, string]>) : []),
         ...custom,
       ],
     },
@@ -87,6 +93,7 @@ export async function invoicePdf(companyId: string, invoiceId: string): Promise<
       ["Balance due", pdfMoney(invoice.outstanding)],
     ],
   });
+  if (invoice.estimateId) blocks.push(...(await progressBlocks(companyId, invoice)));
   if (style.instructions) blocks.push({ kind: "space" }, { kind: "text", text: "How to pay", bold: true }, { kind: "text", text: style.instructions });
   if (style.message) blocks.push({ kind: "space" }, { kind: "text", text: style.message });
   const pdf = renderPdf({ title: header.name, subtitle: header.subtitle, blocks, footer: [`Invoice ${invoice.invoiceNumber}`, style.footer].filter(Boolean).join("  |  ") });
@@ -139,12 +146,81 @@ function statementBlocks(
   ];
 }
 
+/**
+ * Where a progress invoice leaves the estimate: each line's billed share before it, on it, and still to bill. Lines
+ * fully billed before this invoice are listed only when Sales settings ask for completed lines.
+ */
+async function progressBlocks(companyId: string, invoice: { id: string; estimateId: string | null; createdAt: Date }): Promise<PdfBlock[]> {
+  const [estimate, prefs] = await Promise.all([
+    prisma.commercialDocument.findFirst({ where: { id: invoice.estimateId!, companyId }, include: { lines: { orderBy: { lineNumber: "asc" } } } }),
+    salesPrefs(companyId),
+  ]);
+  if (!estimate) return [];
+  const earlier = await prisma.arInvoiceLine.findMany({ where: { invoice: { companyId, estimateId: estimate.id, status: "POSTED", createdAt: { lt: invoice.createdAt } } } });
+  const mine = await prisma.arInvoiceLine.findMany({ where: { invoiceId: invoice.id } });
+  const sum = (rows: typeof mine, lineId: string) => rows.filter((r) => r.estimateLineId === lineId).reduce((t, r) => t + Number(r.estimateQuantity ?? 0), 0);
+  const pct = (q: number, of: number) => `${of ? Math.round((q / of) * 1000) / 10 : 0}%`;
+  const rows = estimate.lines
+    .map((l) => ({ l, qty: Number(l.quantity), before: sum(earlier, l.id), now: sum(mine, l.id) }))
+    .filter((r) => prefs.showCompletedLines || r.now > 0 || r.before < r.qty - 0.00005)
+    .map(({ l, qty, before, now }) => [l.description, pdfMoney(l.net), pct(before, qty), pct(now, qty), pct(Math.max(qty - before - now, 0), qty)]);
+  return [
+    { kind: "space" },
+    { kind: "text", text: `Progress on ${estimate.kind === "PROPOSAL" ? "proposal" : "estimate"} ${estimate.number}`, bold: true },
+    {
+      kind: "table",
+      columns: [
+        { header: "Line", width: 195 },
+        { header: "Estimate", width: 80, align: "right" },
+        { header: "Billed before", width: 80, align: "right" },
+        { header: "This invoice", width: 80, align: "right" },
+        { header: "Left to bill", width: 80, align: "right" },
+      ],
+      rows,
+    },
+  ];
+}
+
+const AGE_COLUMNS = [
+  { key: "CURRENT", header: "Current" },
+  { key: "D1_30", header: "1-30 days" },
+  { key: "D31_60", header: "31-60 days" },
+  { key: "D61_90", header: "61-90 days" },
+  { key: "D91_120", header: "91-120 days" },
+  { key: "OVER_120", header: "Over 120" },
+] as const;
+
+/**
+ * What the customer owes by age at the statement date, from the same ageing as the receivables report, so it
+ * adds up to the customer's share of the control account. Amounts are in the functional currency.
+ */
+export async function statementAgeing(companyId: string, customerId: string, asOf: string) {
+  const [aged, functional] = await Promise.all([agedBalances(companyId, "receivables", asOf), functionalCurrencyOf(companyId)]);
+  const mine = aged.lines.filter((l) => l.partyId === customerId);
+  const buckets = AGE_COLUMNS.map((c) => ({ key: c.key, label: c.header, amount: roundMoney(mine.filter((l) => l.bucket === c.key).reduce((t, l) => t + l.outstanding, 0)) }));
+  return { currency: functional, buckets, total: roundMoney(buckets.reduce((t, b) => t + b.amount, 0)) };
+}
+
+function ageingBlocks(a: Awaited<ReturnType<typeof statementAgeing>>): PdfBlock[] {
+  return [
+    { kind: "space" },
+    { kind: "text", text: `Amount due by age (${a.currency})`, bold: true },
+    {
+      kind: "table",
+      columns: [...a.buckets.map((b) => ({ header: b.label, width: 70, align: "right" as const })), { header: "Total", width: 85, align: "right" as const }],
+      rows: [[...a.buckets.map((b) => pdfMoney(b.amount)), pdfMoney(a.total)]],
+    },
+  ];
+}
+
 export async function customerStatementPdf(companyId: string, customerId: string, from?: string, to?: string): Promise<PrintedDocument> {
-  const [header, s] = await Promise.all([companyHeader(companyId), ar.customerPeriodStatement(companyId, customerId, from, to)]);
+  const [header, s, prefs] = await Promise.all([companyHeader(companyId), ar.customerPeriodStatement(companyId, customerId, from, to), companySettings(companyId, "sales-statements")]);
+  // Shown unless the company turned it off in Sales settings.
+  const ageing = prefs.ageing === false ? [] : ageingBlocks(await statementAgeing(companyId, customerId, s.to));
   const pdf = renderPdf({
     title: header.name,
     subtitle: header.subtitle,
-    blocks: statementBlocks(s.customer, s, "Customer statement"),
+    blocks: [...statementBlocks(s.customer, s, "Customer statement"), ...ageing],
     footer: `Statement for ${s.customer.name}`,
   });
   return { filename: `statement-${safeName(s.customer.code)}-${s.from}-${s.to}.pdf`, pdf };

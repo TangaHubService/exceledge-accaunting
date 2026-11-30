@@ -150,6 +150,8 @@ export type ProductItem = {
   unit: string | null;
   salesDescription: string | null;
   salesPrice: number | null;
+  /** Stock items only: the ERP's latest count */
+  onHand?: number | null;
   incomeAccountId: string | null;
   salesTaxCode: string | null;
   purchaseDescription: string | null;

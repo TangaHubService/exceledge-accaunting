@@ -13,6 +13,7 @@ import { runSpreads } from "./spread.service";
 import { deliverDueWebhooks } from "../platform/webhook.service";
 import { lowStockAlert, runCollections } from "./collections.service";
 import { runDueTemplates } from "./recurring-templates.service";
+import { dailyDigest, runFeedbackSurveys } from "../ar/sales-settings.service";
 import { automationDue, purgeApiKeyUsage, runAutomation, runRecurring } from "./books.service";
 
 const SYSTEM = { erpUserId: 0, erpRole: "SYSTEM" };
@@ -129,6 +130,16 @@ async function runDailyWork(companyId: string, now: Date) {
     await runCollections(companyId, now);
   } catch (e) {
     await notifyFailure(companyId, "Payment reminders and late fees did not run", e);
+  }
+  try {
+    await runFeedbackSurveys(companyId, now);
+  } catch (e) {
+    console.error(`[scheduler] feedback surveys for ${companyId}`, e);
+  }
+  try {
+    await dailyDigest(companyId, now);
+  } catch (e) {
+    console.error(`[scheduler] sales digest for ${companyId}`, e);
   }
   try {
     await lowStockAlert(companyId, now);
