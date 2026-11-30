@@ -42,6 +42,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { APP_HUBS, isAppActive } from "../lib/app-hub-nav";
+import { usePreferences } from "../lib/preferences";
 import { ALL_APPS, CREATE_MENU, CUSTOMISE_NAV_APPS, REPORTS_MENU } from "../lib/dashboard-dummy";
 import { APP_FLYOUTS } from "../lib/settings-dummy";
 import { useCompany } from "../lib/company";
@@ -134,6 +135,8 @@ function placeBeside(el: HTMLElement | null, opts?: { caretAlign?: boolean }): P
 }
 
 export function Shell({ children }: { children: ReactNode }) {
+  // Expenses settings can turn purchase orders off; the Create menu then leaves them out.
+  const purchaseOrdersOn = usePreferences("expenses-po", { use: true }).values.use !== false;
   const { email, can } = useSession();
   const company = useCompany();
   const { path, query } = useLocation();
@@ -456,7 +459,7 @@ export function Shell({ children }: { children: ReactNode }) {
                     <span>{col.title}</span>
                   </div>
                   <ul>
-                    {col.items.map((item) => (
+                    {col.items.filter((item) => purchaseOrdersOn || item.to !== "/expenses/purchase-order/new").map((item) => (
                       <li key={item.label}>
                         <button type="button" className="ee-create-link" onClick={() => go(item.to ?? "/")}>
                           {item.label}

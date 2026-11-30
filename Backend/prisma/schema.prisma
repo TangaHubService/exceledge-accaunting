@@ -1552,6 +1552,8 @@ model ApBill {
   voidJournalId         String?
   voidedByErpUserId     Int?
   createdByErpUserId    Int?
+  /// Expenses settings: tags on bills
+  tags                  String[]         @default([])
   createdAt             DateTime         @default(now())
   updatedAt             DateTime         @updatedAt
 
@@ -1584,10 +1586,16 @@ model ApBillLine {
   taxRate     Decimal @default(0) @db.Decimal(9, 4)
   tax         Decimal @default(0) @db.Decimal(18, 4)
   accountId   String?
+  /// Expenses settings: the customer this cost is for, whether it can be charged on, and the invoice that charged it
+  customerId      String?
+  billable        Boolean @default(false)
+  billedInvoiceId String?
 
   bill ApBill @relation(fields: [billId], references: [id], onDelete: Cascade)
 
   @@index([billId])
+  @@index([customerId])
+  @@index([billedInvoiceId])
   @@map("ap_bill_lines")
 }
 

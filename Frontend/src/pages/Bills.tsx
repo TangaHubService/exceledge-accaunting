@@ -19,7 +19,8 @@ export function Bills() {
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
   const [paying, setPaying] = useState<{ supplier: Supplier; billId: string } | null>(null);
-  const bills = useResource<ApBill[]>("/api/v1/ap/bills");
+  const [tag, setTag] = useState("");
+  const bills = useResource<ApBill[]>(`/api/v1/ap/bills${tag.trim() ? `?tag=${encodeURIComponent(tag.trim())}` : ""}`);
 
   const lines = useMemo(() => bills.data ?? [], [bills.data]);
   const overdue = useMemo(() => lines.filter((b) => daysBetween(b.dueDate) > 0), [lines]);
@@ -138,6 +139,7 @@ export function Bills() {
 
       <div className="filter-bar">
         <input className="input search" type="search" placeholder="Search bill, invoice, supplier or PO" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search bills" />
+        <input className="input" style={{ maxWidth: 140 }} type="search" placeholder="Tag" value={tag} onChange={(e) => setTag(e.target.value)} aria-label="Filter bills by tag" />
         <div className="segmented" role="group" aria-label="Filter bills">
           {filters.map(([key, label, count]) => (
             <button key={key} type="button" className={show === key ? "on" : ""} onClick={() => setQueryParam("show", key === "all" ? null : key)}>

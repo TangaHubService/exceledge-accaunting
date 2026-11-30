@@ -42,7 +42,7 @@ const invoiceExtrasBody = {
   tags: z.array(z.string().max(30)).max(10).optional(),
   deliveryStatus: z.enum(["PRINT_LATER", "SEND_LATER", "NONE"]).optional(),
 };
-const invoiceLines = z.array(documentLines.element.extend({ recognitionMonths: z.number().int().min(1).max(120).nullish(), recognitionStart: z.string().nullish() })).min(1).max(200);
+const invoiceLines = z.array(documentLines.element.extend({ recognitionMonths: z.number().int().min(1).max(120).nullish(), recognitionStart: z.string().nullish(), billableLineId: z.string().nullish() })).min(1).max(200);
 
 const customerType = z.enum([
   "CASH",
