@@ -23,7 +23,9 @@ import {
 } from "@exceledge/accounting-domain";
 import type { ArPaymentMethod, CustomerType, Prisma } from "@prisma/client";
 import { assertFunctionalDocument, assertPlausibleTax, defaultsFor, functionalCurrencyOf, fxAccounts, money, nextNumber, openingContraAccount, priceDocumentLines, realizedFxLines, resolveDocumentMoney, settlementDefaults } from "../../lib/documents";
-import { inTransaction, prisma } from "../../lib/prisma";
+import { salesPrefs } from "../../lib/company-settings";
+import { createSpread, stopSpread } from "../books/spread.service";
+import { inTransaction, lockForTransaction, prisma } from "../../lib/prisma";
 import { writeAudit } from "../audit/audit.service";
 import { agedBalances } from "../books/ageing.service";
 import { assertOpenPeriod, createAndPostJournal, linesInJournalCurrency, reversalCurrency, reversalDate } from "../journals/journal.service";
@@ -289,7 +291,7 @@ export async function createCustomer(
         data: {
           companyId,
           customerId: customer.id,
-          invoiceNumber: await nextNumber(companyId, "AR_INVOICE", "INV"),
+          invoiceNumber: await freeInvoiceNumber(companyId),
           invoiceDate: openingDate,
           dueDate: openingDate,
           currency: fx.currency,
@@ -483,6 +485,28 @@ function invoiceLineRows(lines: Awaited<ReturnType<typeof priceDocumentLines>>["
   }));
 }
 
+/**
+ * The next invoice number nobody has used. A number typed by hand can match one the sequence would give later,
+ * so a taken number is skipped rather than failing the invoice.
+ */
+async function freeInvoiceNumber(companyId: string) {
+  for (let i = 0; i < 100; i++) {
+    const n = await nextNumber(companyId, "AR_INVOICE", "INV");
+    if (!(await prisma.arInvoice.findFirst({ where: { companyId, invoiceNumber: n }, select: { id: true } }))) return n;
+  }
+  throw new Error("Couldn't find a free invoice number; check the invoice numbering in settings");
+}
+
+/** A number typed on the invoice: allowed only when custom transaction numbers are on, and only once per company. */
+async function checkOwnInvoiceNumber(companyId: string, value: string | undefined, allowed: boolean) {
+  const n = value?.trim();
+  if (!n) return undefined;
+  if (!allowed) throw new Error("Turn on custom transaction numbers in Sales settings to type your own invoice number");
+  if (!/^[A-Za-z0-9/-]{1,21}$/.test(n)) throw new Error("Invoice numbers use up to 21 letters, numbers, - and /");
+  if (await prisma.arInvoice.findFirst({ where: { companyId, invoiceNumber: { equals: n, mode: "insensitive" } }, select: { id: true } })) throw new Error(`Invoice number ${n} is already used`);
+  return n;
+}
+
 export async function createInvoice(
   companyId: string,
   input: {
@@ -496,12 +520,17 @@ export async function createInvoice(
     currency?: string;
     exchangeRate?: number;
     /** Line items; when given, the totals come from the lines and their tax codes. */
-    lines?: DocumentLineInput[];
-  },
+    lines?: InvoiceLineInput[];
+    /** The user's own number; only when Sales settings allow custom transaction numbers. */
+    invoiceNumber?: string;
+  } & InvoiceExtras,
   actor: Actor = {},
 ) {
   const customer = await loadActiveCustomer(companyId, input.customerId);
   const invoiceDate = new Date(input.invoiceDate);
+  const prefs = await salesPrefs(companyId);
+  const ownNumber = await checkOwnInvoiceNumber(companyId, input.invoiceNumber, prefs.manualNumbers);
+  const extras = invoiceExtras(input, prefs, invoiceDate);
   const fx = await resolveDocumentMoney(companyId, {
     documentCurrency: input.currency,
     partyCurrency: customer.currency,
@@ -528,8 +557,16 @@ export async function createInvoice(
     allowOverride: actor.allowCreditOverride,
   });
   const defaults = await defaultsFor(companyId);
+  // Revenue recognised over months goes to deferred income first; a schedule moves it to income month by month.
+  const deferred = priced ? priced.lines.map((l, i) => ({ line: l, extra: extras.lines[i] })).filter((d) => d.extra?.recognitionMonths) : [];
+  const deferredAccountId = deferred.length ? await deferredIncomeAccount(companyId) : null;
+  const incomeOf = (l: { accountId: string | null }) => l.accountId || customer.defaultSalesAccountId || defaults.salesRevenueId;
   const lines = priced
-    ? buildLinedInvoiceJournal(defaults, { lines: priced.lines, arAccountId: customer.arAccountId, salesAccountId: customer.defaultSalesAccountId })
+    ? buildLinedInvoiceJournal(defaults, {
+        lines: priced.lines.map((l, i) => (extras.lines[i]?.recognitionMonths ? { ...l, accountId: deferredAccountId } : l)),
+        arAccountId: customer.arAccountId,
+        salesAccountId: customer.defaultSalesAccountId,
+      })
     : buildArInvoiceLines(defaults, {
         net,
         tax,
@@ -540,7 +577,7 @@ export async function createInvoice(
   const due = input.dueDate
     ? new Date(input.dueDate)
     : new Date(invoiceDate.getTime() + customer.creditPeriodDays * 86_400_000);
-  const invoiceNumber = await nextNumber(companyId, "AR_INVOICE", "INV");
+  const invoiceNumber = ownNumber ?? (await freeInvoiceNumber(companyId));
   const draft = await prisma.arInvoice.create({
     data: {
       companyId,
@@ -558,10 +595,16 @@ export async function createInvoice(
       sourceModule: "AR",
       sourceDocumentType: "ArInvoice",
       createdByErpUserId: actor.erpUserId,
+      deliveryStatus: extras.deliveryStatus,
+      shipTo: extras.shipTo,
+      shipVia: extras.shipVia,
+      shipDate: extras.shipDate,
+      tags: extras.tags,
+      estimateId: input.estimateId ?? null,
       ...(priced
         ? {
             lines: {
-              create: invoiceLineRows(priced.lines),
+              create: invoiceLineRows(priced.lines).map((row, i) => ({ ...row, ...extras.lines[i] })),
             },
           }
         : {}),
@@ -610,7 +653,79 @@ export async function createInvoice(
     afterJson: { invoiceNumber, gross },
     ...actor.meta,
   });
+  for (const d of deferred) {
+    const income = incomeOf(d.line);
+    if (!income) throw new Error("Sales revenue account is not configured");
+    await createSpread(
+      companyId,
+      {
+        kind: "DEFERRED",
+        name: `Invoice ${invoiceNumber} line ${d.line.lineNumber}: ${d.line.description}`.slice(0, 120),
+        debitAccountId: deferredAccountId!,
+        creditAccountId: income,
+        total: roundMoney(d.line.net * fx.rate),
+        months: d.extra.recognitionMonths!,
+        startDate: d.extra.recognitionStart!.toISOString().slice(0, 10),
+      },
+      actor,
+      { sourceDocumentType: "ArInvoice", sourceDocumentId: draft.id },
+    );
+  }
   return prisma.arInvoice.findUniqueOrThrow({ where: { id: draft.id } });
+}
+
+type InvoiceLineInput = DocumentLineInput & { recognitionMonths?: number | null; recognitionStart?: string | null; estimateLineId?: string; estimateQuantity?: number };
+type InvoiceExtras = {
+  deliveryStatus?: "PRINT_LATER" | "SEND_LATER" | "NONE" | null;
+  shipTo?: string | null;
+  shipVia?: string | null;
+  shipDate?: string | null;
+  tags?: string[];
+  /** Set by progress invoicing only. */
+  estimateId?: string;
+};
+
+/** The parts of an invoice that only exist when a Sales setting turns them on; anything else is refused, not dropped. */
+function invoiceExtras(input: InvoiceExtras & { lines?: InvoiceLineInput[] }, prefs: Awaited<ReturnType<typeof salesPrefs>>, invoiceDate: Date) {
+  const clean = (v?: string | null, max = 200) => v?.trim().slice(0, max) || null;
+  const shipping = [input.shipTo, input.shipVia, input.shipDate].some((v) => v?.trim());
+  if (shipping && !prefs.shipping) throw new Error("Turn on shipping in Sales settings to add shipping details");
+  const shipDate = input.shipDate?.trim() ? new Date(input.shipDate) : null;
+  if (shipDate && Number.isNaN(shipDate.getTime())) throw new Error("Ship date must be yyyy-mm-dd");
+  const tags = normalizeTags(input.tags);
+  if (tags.length && !prefs.tags) throw new Error("Turn on tags in Sales settings to tag invoices");
+  const lines = (input.lines ?? []).map((l) => {
+    const months = l.recognitionMonths ?? null;
+    if (months == null || months <= 1) {
+      if (l.recognitionStart) throw new Error("Give the number of months to spread the revenue over");
+      return { estimateLineId: l.estimateLineId ?? null, estimateQuantity: l.estimateQuantity ?? null, recognitionMonths: null, recognitionStart: null };
+    }
+    if (!prefs.revenueRecognition) throw new Error("Turn on revenue recognition in Sales settings to spread revenue over months");
+    if (!Number.isInteger(months) || months > 120) throw new Error("Spread revenue over 2 to 120 whole months");
+    const start = l.recognitionStart ? new Date(l.recognitionStart) : invoiceDate;
+    if (Number.isNaN(start.getTime())) throw new Error("Revenue start must be yyyy-mm-dd");
+    return { estimateLineId: l.estimateLineId ?? null, estimateQuantity: l.estimateQuantity ?? null, recognitionMonths: months, recognitionStart: new Date(start.toISOString().slice(0, 10) + "T00:00:00Z") };
+  });
+  const delivery = input.deliveryStatus === undefined ? prefs.delivery : input.deliveryStatus === "NONE" ? null : input.deliveryStatus;
+  return { shipTo: clean(input.shipTo, 500), shipVia: clean(input.shipVia, 80), shipDate, tags, lines, deliveryStatus: delivery };
+}
+
+/** The liability account deferred revenue waits in; made once, as QuickBooks does, if the chart has none. */
+async function deferredIncomeAccount(companyId: string) {
+  const found = await prisma.account.findFirst({ where: { companyId, type: "LIABILITY", isActive: true, name: { in: ["Deferred income", "Deferred Income", "Deferred revenue", "Deferred Revenue", "Unearned revenue", "Unearned Revenue"] } } });
+  if (found) return found.id;
+  await lockForTransaction(`deferred-income-account:${companyId}`);
+  const again = await prisma.account.findFirst({ where: { companyId, type: "LIABILITY", name: "Deferred income" } });
+  if (again) {
+    if (!again.isActive) throw new Error("The Deferred income account is inactive; make it active to spread revenue");
+    return again.id;
+  }
+  const taken = new Set((await prisma.account.findMany({ where: { companyId, code: { startsWith: "217" } }, select: { code: true } })).map((a) => a.code));
+  const code = ["2170", ...Array.from({ length: 9 }, (_, i) => `217${i + 1}`)].find((c) => !taken.has(c));
+  if (!code) throw new Error("Add a liability account named Deferred income to spread revenue");
+  const parent = await prisma.account.findFirst({ where: { companyId, code: "2140" }, select: { reportingGroup: true } });
+  const made = await prisma.account.create({ data: { companyId, code, name: "Deferred income", type: "LIABILITY", description: "Revenue invoiced but not yet earned", reportingGroup: parent?.reportingGroup ?? null, allowManualPost: true, allowAutoPost: true } });
+  return made.id;
 }
 
 export async function createReceipt(
@@ -1285,7 +1400,7 @@ function dayRange(from?: string, to?: string) {
 
 export async function listInvoices(
   companyId: string,
-  filter: { status?: "OPEN" | "OVERDUE" | "PAID" | "ALL"; customerId?: string; from?: string; to?: string; q?: string; page?: number; pageSize?: number } = {},
+  filter: { status?: "OPEN" | "OVERDUE" | "PAID" | "ALL"; customerId?: string; from?: string; to?: string; q?: string; page?: number; pageSize?: number; tag?: string; delivery?: "PRINT_LATER" | "SEND_LATER" } = {},
 ) {
   const now = new Date();
   const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
@@ -1297,6 +1412,8 @@ export async function listInvoices(
     where: {
       companyId,
       ...(filter.customerId ? { customerId: filter.customerId } : {}),
+      ...(filter.tag ? { tags: { has: filter.tag.trim() } } : {}),
+      ...(filter.delivery ? { deliveryStatus: filter.delivery, status: "POSTED" as const } : {}),
       ...(start || end ? { invoiceDate: { ...(start ? { gte: start } : {}), ...(end ? { lte: end } : {}) } } : {}),
       ...(q
         ? {
@@ -1330,6 +1447,8 @@ export async function listInvoices(
       outstanding: invoiceOutstanding(invoice),
       sourceModule: invoice.sourceModule,
       description: invoice.description,
+      tags: invoice.tags,
+      deliveryStatus: invoice.deliveryStatus,
     }))
     .filter((row) =>
       filter.status === "OPEN"
@@ -1937,6 +2056,7 @@ export async function editInvoice(
   if (money(before.amountPaid) > 0.005 || money(before.amountCredited) > 0.005) throw new Error(`Remove the payments and credits applied to ${before.invoiceNumber} before editing it`);
   if (input.updatedAt && before.updatedAt.toISOString() !== input.updatedAt) throw new Error(`Invoice ${before.invoiceNumber} was changed by someone else; reload it first`);
   if (!before.journalId) throw new Error(`Invoice ${before.invoiceNumber} has no journal to correct`);
+  if (before.estimateId || before.lines.some((l) => l.recognitionMonths)) throw new Error(`Invoice ${before.invoiceNumber} bills an estimate or spreads revenue; void it and enter it again instead`);
   if (await prisma.fiscalDocument.count({ where: { companyId, sourceDocumentId: before.id } })) throw new Error(`Invoice ${before.invoiceNumber} has a fiscal receipt; issue a credit note instead`);
   await assertOpenPeriod(companyId, before.invoiceDate);
   const customer = await loadActiveCustomer(companyId, before.customerId);
@@ -2077,6 +2197,13 @@ export async function voidInvoice(companyId: string, invoiceId: string, reason: 
       credit: money(invoice.gross),
     });
   });
+  await undoInvoiceSchedules(companyId, invoice.id, invoice.invoiceNumber, voidDate, actor);
+  if (invoice.estimateId) {
+    // A progress invoice gives back what it billed, so the estimate can be billed again.
+    const billed = await prisma.arInvoiceLine.findMany({ where: { invoiceId: invoice.id, estimateLineId: { not: null } } });
+    for (const l of billed) await prisma.commercialDocumentLine.update({ where: { id: l.estimateLineId! }, data: { billedQuantity: { decrement: Number(l.estimateQuantity ?? 0) } } });
+    await prisma.commercialDocument.updateMany({ where: { id: invoice.estimateId, companyId, status: "CONVERTED" }, data: { status: "ACCEPTED" } });
+  }
   // An estimate, order or delayed charge that became this invoice is live again, as in QuickBooks.
   const sources = await prisma.commercialDocument.findMany({ where: { companyId, convertedToId: invoice.id, status: "CONVERTED" } });
   for (const doc of sources) {
@@ -2097,6 +2224,34 @@ export async function voidInvoice(companyId: string, invoiceId: string, reason: 
     ...actor.meta,
   });
   return prisma.arInvoice.findUniqueOrThrow({ where: { id: invoice.id } });
+}
+
+/** Stops the revenue schedules a voided invoice started and takes back what they already recognised. */
+async function undoInvoiceSchedules(companyId: string, invoiceId: string, invoiceNumber: string, date: Date, actor: Actor) {
+  const schedules = await prisma.spreadSchedule.findMany({ where: { companyId, sourceDocumentType: "ArInvoice", sourceDocumentId: invoiceId }, include: { postings: true } });
+  for (const s of schedules) {
+    if (s.status === "ACTIVE") await stopSpread(companyId, s.id, actor);
+    const recognised = roundMoney(s.postings.reduce((t, p) => t + money(p.amount), 0));
+    if (recognised <= 0) continue;
+    await createAndPostJournal(
+      companyId,
+      {
+        journalDate: date,
+        journalType: "AUTOMATIC",
+        description: `Void invoice ${invoiceNumber}: take back revenue already recognised`,
+        sourceModule: "AR",
+        sourceDocumentType: "ArInvoiceVoid",
+        sourceDocumentId: invoiceId,
+        sourceDocumentNumber: invoiceNumber,
+        status: "APPROVED",
+        lines: [
+          { accountId: s.creditAccountId, description: s.name, debit: recognised, credit: 0 },
+          { accountId: s.debitAccountId, description: s.name, debit: 0, credit: recognised },
+        ],
+      },
+      actor,
+    );
+  }
 }
 
 export type ApplicationKind = "PAYMENT" | "CREDIT_NOTE" | "DEPOSIT";

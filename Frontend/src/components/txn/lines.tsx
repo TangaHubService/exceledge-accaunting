@@ -14,9 +14,10 @@ const fmt = (n: number) => (n ? amount(Math.round(n * 100) / 100, 2) : "");
 /* ── Product / service lines ───────────────────────────── */
 
 /** `tax` is a tax code ("" for none). */
-export type ProductLine = { date: string; product: string; sku: string; description: string; qty: string; rate: string; amount: string; tax: string };
+/** `months` > 1 spreads the line's revenue over that many months from its service date (Sales settings: revenue recognition). */
+export type ProductLine = { date: string; product: string; sku: string; description: string; qty: string; rate: string; amount: string; tax: string; months: string };
 
-export const emptyProductLine = (): ProductLine => ({ date: "", product: "", sku: "", description: "", qty: "", rate: "", amount: "", tax: "" });
+export const emptyProductLine = (): ProductLine => ({ date: "", product: "", sku: "", description: "", qty: "", rate: "", amount: "", tax: "", months: "" });
 
 /** Which side of the business a line is on: sales lines use an item's sales defaults, purchase lines its purchasing defaults. */
 export type LineSide = "sales" | "purchase";
@@ -178,6 +179,7 @@ export function productLinesPayload(lines: ProductLine[], options: SelectOption[
       accountId: productAccountId(l.product, items, side),
       itemId: l.product.startsWith("item:") ? l.product.slice(5) : undefined,
       taxCode: l.tax || null,
+      ...(num(l.months) > 1 ? { recognitionMonths: Math.round(num(l.months)), recognitionStart: l.date || undefined } : {}),
     };
   });
 }

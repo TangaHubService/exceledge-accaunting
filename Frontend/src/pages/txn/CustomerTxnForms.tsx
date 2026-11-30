@@ -573,7 +573,7 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
   const [showDate, setShowDate] = useState(true);
 
   const formPrefs = usePreferences("sales-form", { serviceDate: true });
-  const productPrefs = usePreferences("sales-products", { sku: false });
+  const productPrefs = usePreferences("sales-products", { sku: false, quantity: true });
   const taxable = kind === "sales-receipt" || kind === "credit-note" || kind === "refund-receipt";
   const usesCredits = (kind === "credit-note" || kind === "refund-receipt") && Boolean(form.customerId);
   const credits = useResource<CustomerCredits>(usesCredits ? `/api/v1/ar/customers/${form.customerId}/credits` : null);
@@ -688,7 +688,7 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
     }
   }
 
-  const columns = productColumns(productOptions, items, { date: showDate && Boolean(formPrefs.values.serviceDate), sku: Boolean(productPrefs.values.sku), taxOptions: taxable ? lineTax.options : undefined });
+  const columns = productColumns(productOptions, items, { date: showDate && Boolean(formPrefs.values.serviceDate), sku: Boolean(productPrefs.values.sku), qty: productPrefs.values.quantity !== false, taxOptions: taxable ? lineTax.options : undefined });
   const saveDisabled = kind === "refund-receipt" && !form.customerId;
 
   const footerRight = (() => {

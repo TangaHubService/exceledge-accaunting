@@ -125,11 +125,15 @@ export function SettingsCard({
 const defaultsOf = (rows: SettingRow[]): Prefs => Object.fromEntries(rows.filter((r) => r.kind !== "link").map((r) => [r.key, r.value]));
 
 /** A card whose values are company preferences stored under `id`. */
-export function SettingsSection({ id, ...card }: { id: string; title: string; description?: string; rows: SettingRow[]; children?: ReactNode }) {
+export function SettingsSection({ id, onSaved, ...card }: { id: string; title: string; description?: string; rows: SettingRow[]; children?: ReactNode; onSaved?: (values: Prefs) => void }) {
   const prefs = usePreferences(id, defaultsOf(card.rows));
+  const save = async (values: Prefs) => {
+    await prefs.save(values);
+    onSaved?.(values);
+  };
   return (
     <>
-      <SettingsCard {...card} values={prefs.values} canEdit={prefs.canEdit} onSave={prefs.save} />
+      <SettingsCard {...card} values={prefs.values} canEdit={prefs.canEdit} onSave={save} />
       {prefs.error ? <p className="ee-settings-hint" role="alert">Couldn't load {card.title.toLowerCase()}: {prefs.error}</p> : null}
     </>
   );

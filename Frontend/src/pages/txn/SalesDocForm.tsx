@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Lightbulb, MessageSquareText, MonitorPlay, Printer, RefreshCw, Settings, X } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { AddCustomerDrawer } from "../../components/customers/AddCustomerDrawer";
 import { useFeedback } from "../../components/feedback";
 import { Select } from "../../components/Select";
@@ -128,6 +128,14 @@ type Form = {
   discountPct: string;
   depositMode: "%" | "RWF";
   deposit: string;
+  /* Invoice fields that Sales settings turn on */
+  shipVia: string;
+  shipDate: string;
+  tags: string;
+  /** "" follows the preferred delivery method */
+  delivery: "" | "NONE" | "PRINT_LATER" | "SEND_LATER";
+  depositReceived: string;
+  depositMethod: "CASH" | "BANK" | "MOBILE_MONEY" | "CARD" | "CHEQUE";
   lines: ProductLine[];
 };
 
@@ -170,6 +178,12 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
       discountPct: "",
       depositMode: "%",
       deposit: "",
+      shipVia: "",
+      shipDate: "",
+      tags: "",
+      delivery: "",
+      depositReceived: "",
+      depositMethod: "CASH",
       lines: isOrder ? [emptyProductLine(), emptyProductLine()] : [emptyProductLine()],
     };
   };
@@ -267,8 +281,17 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
 
   // Keep the due date following the terms until the user picks one by hand.
   // The company's preferred terms apply until a customer with their own terms, or the user, changes them.
-  const formPrefs = usePreferences("sales-form", { terms: "Net 30", serviceDate: true });
-  const productPrefs = usePreferences("sales-products", { sku: false });
+  const formPrefs = usePreferences("sales-form", { terms: "Net 30", serviceDate: true, manualNumbers: false, showDiscount: true, shipping: false, deposit: false, invoiceTags: false, delivery: "None" });
+  const productPrefs = usePreferences("sales-products", { sku: false, quantity: true, column: true, priceRules: false, onHand: true, revenueRecognition: false });
+  const newInvoice = isInvoice && !editId;
+  const showShipping = newInvoice && formPrefs.values.shipping === true;
+  const showTags = newInvoice && formPrefs.values.invoiceTags === true;
+  const showDeposit = newInvoice && formPrefs.values.deposit === true;
+  const preferredDelivery = formPrefs.values.delivery === "Print later" ? "PRINT_LATER" : formPrefs.values.delivery === "Send later" ? "SEND_LATER" : "NONE";
+  const delivery = form.delivery || preferredDelivery;
+  // A new invoice takes a typed number only when Sales settings allow it; corrections keep theirs.
+  const ownInvoiceNumber = isInvoice && !editId && formPrefs.values.manualNumbers === true;
+  const offerDiscount = formPrefs.values.showDiscount !== false || Boolean(num(form.discountPct));
   const preferredTerms = TERMS.find((t) => t.label === formPrefs.values.terms)?.value;
   useEffect(() => {
     if (formPrefs.loaded && preferredTerms && !editId) setForm((f) => (f.customerId || f.terms !== "NET_30" ? f : { ...f, terms: preferredTerms }));
@@ -278,6 +301,29 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
     if (!dueTouched) setForm((f) => ({ ...f, dueDate: addDays(f.docDate, termDays(f.terms)) }));
   }, [form.docDate, form.terms, dueTouched]);
 
+  // Price rules: picking an item asks the server for its price for this customer, unless the rate was typed by hand.
+  const picked = useRef<string[]>([]);
+  const priceRulesOn = productPrefs.values.priceRules === true;
+  useEffect(() => {
+    const before = picked.current;
+    picked.current = form.lines.map((l) => l.product);
+    if (!priceRulesOn) return;
+    form.lines.forEach((l, i) => {
+      if (!l.product.startsWith("item:") || before[i] === l.product) return;
+      const item = items.find((x) => `item:${x.id}` === l.product);
+      if (!item || (l.rate && num(l.rate) !== (item.salesPrice ?? 0))) return;
+      const q = new URLSearchParams({ itemId: item.id, ...(form.customerId ? { customerId: form.customerId } : {}) });
+      void api<{ price: number | null; rule: { name: string } | null }>(`/api/v1/sales/price?${q}`)
+        .then((r) => {
+          if (r.price == null || !r.rule) return;
+          const price = r.price;
+          setForm((f) => ({ ...f, lines: f.lines.map((x, j) => (j === i && x.product === l.product ? { ...x, rate: fmt(price), amount: fmt((num(x.qty) || 1) * price) } : x)) }));
+          toast(`${item.name}: price rule ${r.rule.name} applied`);
+        })
+        .catch(() => undefined);
+    });
+  }, [form.lines, form.customerId, priceRulesOn, items, api, toast]);
+
   const schema = useMemo(
     () =>
       yup.object({
@@ -285,7 +331,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
           return kind === "proposal" ? Boolean(val || this.parent.leadName?.trim()) : Boolean(val);
         }),
         number: isInvoice
-          ? yup.string()
+          ? yup.string().trim().max(21, "Use 21 characters or fewer").matches(/^[A-Za-z0-9/-]*$/, "Letters, numbers, - and / only")
           : yup.string().trim().required(`Enter a ${title.toLowerCase()} number`).max(21, "Use 21 characters or fewer").matches(/^[A-Za-z0-9-/]+$/, "Letters, numbers, - and / only"),
         docDate: yup.string().required(`Choose the ${title.toLowerCase()} date`),
         dueDate: isInvoice || isOrder
@@ -347,6 +393,11 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
           method: editId ? "PUT" : "POST",
           body: JSON.stringify({
             ...(editId ? { updatedAt: editing.data?.updatedAt } : { customerId: form.customerId }),
+            ...(ownInvoiceNumber && form.number.trim() ? { invoiceNumber: form.number.trim() } : {}),
+            ...(newInvoice ? { deliveryStatus: delivery } : {}),
+            ...(showShipping ? { shipTo: form.shipTo.trim() || null, shipVia: form.shipVia.trim() || null, shipDate: form.shipDate || null } : {}),
+            ...(showTags ? { tags: form.tags.split(",").map((t) => t.trim()).filter(Boolean) } : {}),
+            ...(showDeposit && num(form.depositReceived) > 0 ? { deposit: { amount: num(form.depositReceived), method: form.depositMethod } } : {}),
             invoiceDate: form.docDate,
             dueDate: form.dueDate,
             lines: pricedLines(),
@@ -412,7 +463,9 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
         window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener");
       }
       if (after === "share") {
-        const link = `${window.location.origin}${LIST_PAGE[kind]}?doc=${encodeURIComponent(number)}`;
+        // With invoice links on (Sales settings, Online delivery) the customer gets a link they can open; otherwise the app's own page.
+        const customerLink = isInvoice ? await api<{ url: string }>(`/api/v1/sales/invoices/${id}/link`).then((r) => r.url).catch(() => null) : null;
+        const link = customerLink ?? `${window.location.origin}${LIST_PAGE[kind]}?doc=${encodeURIComponent(number)}`;
         try {
           await navigator.clipboard.writeText(link);
           toast("Share link copied to the clipboard");
@@ -462,9 +515,20 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
 
   const locked = Boolean(saved) && isInvoice;
   const docTitle = saved ? `${title} ${saved.number}` : isInvoice ? `${title}` : `${title} ${isOrder ? "#" : ""}${form.number}`;
-  const columns = productColumns(productOptions, items, { date: !isOrder && Boolean(formPrefs.values.serviceDate), sku: custom.sku || Boolean(productPrefs.values.sku), taxOptions: lineTax.options }).filter(
+  const columns = productColumns(productOptions, items, { date: !isOrder && Boolean(formPrefs.values.serviceDate), sku: custom.sku || Boolean(productPrefs.values.sku), qty: productPrefs.values.quantity !== false, product: productPrefs.values.column !== false, taxOptions: lineTax.options }).filter(
     (c) => (c.key !== "description" || custom.description) && (c.key !== "qty" || custom.quantity) && (c.key !== "rate" || custom.rate),
   );
+  if (newInvoice && productPrefs.values.revenueRecognition === true) {
+    const at = columns.findIndex((c) => c.key === "amount") + 1;
+    columns.splice(at, 0, { key: "months", label: "Spread (months)", kind: "number", align: "right", width: "9%", placeholder: "" });
+  }
+  // The ERP's last stock count for stock items on this form; shown only, never changed here.
+  const onHand =
+    productPrefs.values.onHand === false
+      ? []
+      : [...new Set(form.lines.map((l) => l.product).filter((p) => p.startsWith("item:")))]
+          .map((p) => items.find((i) => `item:${i.id}` === p))
+          .filter((i): i is (typeof items)[number] => Boolean(i && i.type === "INVENTORY"));
 
   const preview = (mode: "email" | "pdf") => (
     <DocPreview
@@ -693,8 +757,8 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
               ) : (
                 <>
                   <div style={{ display: "grid", gap: 12, alignContent: "start" }}>
-                    <TField label={`${title} no.`} error={v.errors.number} hint={isInvoice ? "Assigned when the invoice posts" : undefined}>
-                      <input className="txn-input" value={isInvoice ? form.number : form.number} placeholder={isInvoice ? "Auto" : ""} disabled={isInvoice} onChange={(e) => set("number", e.target.value)} />
+                    <TField label={`${title} no.`} error={v.errors.number} hint={isInvoice ? (ownInvoiceNumber ? "Leave blank for the next number" : "Assigned when the invoice posts") : undefined}>
+                      <input className="txn-input" value={form.number} placeholder={isInvoice ? "Auto" : ""} disabled={isInvoice && !ownInvoiceNumber} maxLength={21} onChange={(e) => set("number", e.target.value)} />
                     </TField>
                     {isInvoice ? (
                       <TField label="Terms">
@@ -731,6 +795,33 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
             </DocBand>
           </div>
 
+          {showShipping || showTags || newInvoice ? (
+            <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "start", margin: "8px 0 16px" }}>
+              {showShipping ? (
+                <>
+                  <TField label="Ship to" className="w-md">
+                    <textarea className="txn-textarea" maxLength={500} value={form.shipTo} onChange={(e) => set("shipTo", e.target.value)} />
+                  </TField>
+                  <TField label="Ship via">
+                    <input className="txn-input" maxLength={80} value={form.shipVia} onChange={(e) => set("shipVia", e.target.value)} />
+                  </TField>
+                  <TField label="Ship date">
+                    <input className="txn-input" type="date" value={form.shipDate} onChange={(e) => set("shipDate", e.target.value)} />
+                  </TField>
+                </>
+              ) : null}
+              {showTags ? (
+                <TField label="Tags" hint="Separate tags with commas">
+                  <input className="txn-input" maxLength={300} value={form.tags} onChange={(e) => set("tags", e.target.value)} placeholder="wholesale, east" />
+                </TField>
+              ) : null}
+              {newInvoice && formPrefs.values.delivery !== "None" ? (
+                <TField label="Delivery">
+                  <Select value={delivery} onChange={(x) => set("delivery", x as Form["delivery"])} searchable={false} options={[{ value: "NONE", label: "None" }, { value: "PRINT_LATER", label: "Print later" }, { value: "SEND_LATER", label: "Send later" }]} />
+                </TField>
+              ) : null}
+            </div>
+          ) : null}
           {lineTax.options ? (
             <TField label="Amounts are" className="w-md">
               <Select value={taxInside ? "in" : "ex"} onChange={(x) => setTaxInside(x === "in")} options={[{ value: "ex", label: "Exclusive of tax" }, { value: "in", label: "Inclusive of tax" }]} searchable={false} />
@@ -770,6 +861,11 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
               )
             }
           />
+          {onHand.length ? (
+            <p className="muted small" style={{ margin: "6px 0 0" }}>
+              On hand in the ERP: {onHand.map((i) => `${i.name} ${i.onHand ?? 0}${i.unit ? ` ${i.unit}` : ""}`).join(" · ")}
+            </p>
+          ) : null}
 
           <div className="txn-lower" style={{ borderTop: isOrder ? 0 : "1px solid #c9d6ee", paddingTop: 18 }}>
             <div className="txn-lower-left">
@@ -830,7 +926,15 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
                 </div>
               ) : null}
               {v.errors.deposit ? <span className="field-error">{v.errors.deposit}</span> : null}
-              {!isOrder ? (
+              {showDeposit ? (
+                <div className="txn-deposit" style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                  <span>Deposit received</span>
+                  <input className="txn-input num" style={{ width: 110 }} aria-label="Deposit received" placeholder="0" value={form.depositReceived} onChange={(e) => set("depositReceived", e.target.value.replace(/[^\d.]/g, ""))} />
+                  <Select aria-label="Deposit paid by" value={form.depositMethod} onChange={(x) => set("depositMethod", x as Form["depositMethod"])} searchable={false} options={[{ value: "CASH", label: "Cash" }, { value: "BANK", label: "Bank" }, { value: "MOBILE_MONEY", label: "Mobile money" }, { value: "CARD", label: "Card" }, { value: "CHEQUE", label: "Cheque" }]} />
+                  {num(form.depositReceived) > total ? <span className="field-error">Deposit can't be more than the total</span> : num(form.depositReceived) > 0 ? <span className="muted small">Balance due {rwf(total - num(form.depositReceived), currency)}</span> : null}
+                </div>
+              ) : null}
+              {!isOrder && offerDiscount ? (
                 <>
                   <button type="button" className="txn-link" onClick={() => setShowEditTotals((s) => !s)}>
                     Edit totals

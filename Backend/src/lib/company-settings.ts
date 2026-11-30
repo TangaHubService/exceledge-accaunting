@@ -1,0 +1,33 @@
+import { prisma } from "./prisma";
+
+/** A company-wide settings section saved from the Settings screens (`/workspace/records/settings/<section>`). */
+export async function companySettings(companyId: string, section: string): Promise<Record<string, unknown>> {
+  const row = await prisma.workspaceRecord.findFirst({ where: { companyId, collection: "settings", recordId: section, ownerErpUserId: 0 } });
+  return ((row?.data as { values?: Record<string, unknown> } | null)?.values ?? {}) as Record<string, unknown>;
+}
+
+const on = (v: unknown) => v === true;
+const text = (v: unknown, fallback: string) => (typeof v === "string" && v.trim() ? v.trim() : fallback);
+
+/** Every Sales setting the server acts on, with the defaults the screen shows. */
+export async function salesPrefs(companyId: string) {
+  const [form, products, progress, feedback, delivery, digest] = await Promise.all(
+    ["sales-form", "sales-products", "sales-progress", "sales-feedback", "sales-delivery", "sales-ai"].map((s) => companySettings(companyId, s)),
+  );
+  const method = text(form.delivery, "None");
+  return {
+    manualNumbers: on(form.manualNumbers),
+    shipping: on(form.shipping),
+    deposit: on(form.deposit),
+    tags: on(form.invoiceTags),
+    delivery: method === "Print later" ? "PRINT_LATER" : method === "Send later" ? "SEND_LATER" : null,
+    priceRules: on(products.priceRules),
+    revenueRecognition: on(products.revenueRecognition),
+    progressInvoicing: on(progress.partial),
+    showCompletedLines: on(progress.completed),
+    survey: { work: on(feedback.work), review: on(feedback.review), referral: on(feedback.referral), everyDays: Number(text(feedback.frequency, "90 days").match(/\d+/)?.[0] ?? 90) },
+    emailFormat: text(delivery.emailFormat, "PDF attachment") as "PDF attachment" | "Link and PDF" | "Link only",
+    dailyDigest: on(digest.dailyDigest),
+  };
+}
+
