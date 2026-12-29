@@ -10,12 +10,12 @@ import {
   loadEmployeeDraft,
   saveEmployeeDraft,
   type StoredEmployee,
-} from "../../lib/team-dummy";
+} from "../../lib/employees";
+import { useCompany } from "../../lib/company";
 import { newId } from "../../lib/txn";
 import { employeeEmploymentSchema, employeePersonalSchema, validateYup } from "../../lib/validation";
 import { useFeedback } from "../feedback";
 import { Drawer } from "../ui";
-import { EmployeeDocumentsStep } from "./EmployeeDocumentsStep";
 import { EmployeeEmploymentStep } from "./EmployeeEmploymentStep";
 import { EmployeePayrollStep } from "./EmployeePayrollStep";
 import { EmployeePersonalStep } from "./EmployeePersonalStep";
@@ -23,13 +23,16 @@ import { EmployeePersonalStep } from "./EmployeePersonalStep";
 export function AddEmployeeDrawer({
   onClose,
   onSaved,
+  team,
 }: {
   onClose: () => void;
   onSaved: (employee: StoredEmployee) => Promise<void>;
+  team: StoredEmployee[];
 }) {
   const { toast } = useFeedback();
+  const { currency } = useCompany();
   const [step, setStep] = useState(0);
-  const [draft, setDraft] = useState<EmployeeDraft>(() => loadEmployeeDraft() ?? emptyEmployeeDraft());
+  const [draft, setDraft] = useState<EmployeeDraft>(() => loadEmployeeDraft() ?? emptyEmployeeDraft(currency));
   const [personalErrors, setPersonalErrors] = useState<Record<string, string>>({});
   const [employmentErrors, setEmploymentErrors] = useState<Record<string, string>>({});
 
@@ -39,7 +42,7 @@ export function AddEmployeeDrawer({
 
   function saveDraft() {
     saveEmployeeDraft(draft);
-    toast("Draft saved");
+    toast("Draft kept in this browser tab. Save the employee to store it with the company.");
   }
 
   function goBack() {
@@ -98,7 +101,7 @@ export function AddEmployeeDrawer({
           </button>
           <div className="ee-team-drawer-foot-right">
             <button type="button" className="btn ee-btn-outline-blue" onClick={saveDraft}>
-              Save draft
+              Keep draft
             </button>
             <button type="submit" form="add-employee-form" className="btn btn-primary">
               {isLast ? (
@@ -153,6 +156,7 @@ export function AddEmployeeDrawer({
         )}
         {meta.id === "employment" && (
           <EmployeeEmploymentStep
+            team={team}
             draft={draft}
             set={set}
             errors={{ joiningDate: employmentErrors.joiningDate }}
@@ -163,7 +167,6 @@ export function AddEmployeeDrawer({
           />
         )}
         {meta.id === "payroll" && <EmployeePayrollStep draft={draft} set={set} />}
-        {meta.id === "documents" && <EmployeeDocumentsStep />}
       </form>
     </Drawer>
   );

@@ -33,10 +33,12 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useState } from "react";
-import { useFeedback } from "../components/feedback";
-import { navigate } from "../lib/router";
-import { IMPORT_CATALOG_ITEMS, type ImportCatalogItem } from "../lib/tools-dummy";
+import type { AccountingCapability } from "@exceledge/accounting-domain-web";
+import { Loadable } from "../components/ui";
+import { useT } from "../lib/i18n";
+import { Link, navigate } from "../lib/router";
+import { useResource, useSession } from "../lib/session";
+import { IMPORT_CATALOG_ITEMS } from "../lib/import-catalog";
 
 const SW = 1.5;
 
@@ -101,42 +103,51 @@ function getImportIcon(iconName: string): LucideIcon {
   }
 }
 
-/** Imports that really load data; the rest of the catalogue shows as not available. */
-const IMPORTERS: Record<string, string> = {
-  "bank-data": "/banking",
-  customers: "/customers/import",
-  suppliers: "/suppliers/import",
-  "chart-of-accounts": "/import-data/chart-of-accounts",
-  "products-services": "/products-services/import",
-  "journal-entries": "/journal-import",
-  invoices: "/import-data/open-invoices",
-  bills: "/import-data/open-bills",
+/** Imports with a page of their own; the server lists the others this person may use. */
+const IMPORTERS: Record<string, { to: string; needs: AccountingCapability }> = {
+  "bank-data": { to: "/banking", needs: "bank:view" },
+  customers: { to: "/customers/import", needs: "ar:manage" },
+  suppliers: { to: "/suppliers/import", needs: "ap:manage" },
+  "chart-of-accounts": { to: "/import-data/chart-of-accounts", needs: "coa:import" },
+  "products-services": { to: "/products-services/import", needs: "inventory:manage" },
+  "journal-entries": { to: "/journal-import", needs: "journal:create" },
+  invoices: { to: "/import-data/open-invoices", needs: "setup:prepare" },
+  bills: { to: "/import-data/open-bills", needs: "setup:prepare" },
 };
 
 export function ImportData() {
+  const t = useT();
+  const { can } = useSession();
+  const allowed = useResource<Array<{ id: string }>>("/api/v1/imports");
+  const address = (id: string) => {
+    if (IMPORTERS[id]) return can(IMPORTERS[id].needs) ? IMPORTERS[id].to : null;
+    return allowed.data?.some((x) => x.id === id) ? `/import-data/${id}` : null;
+  };
   return (
     <div className="ee-tools-page">
       <header className="ee-import-header">
         <div>
-          <h1 className="ee-import-title">Import data</h1>
-          <p className="ee-import-subtitle">Bring your existing data into Excel Edge ERP. Bank statements are imported from the bank account's page.</p>
+          <h1 className="ee-import-title">{t("Import data")}</h1>
+          <p className="ee-import-subtitle">{t("Bring your data in from Excel or CSV files. Every file is checked before anything is saved.")}</p>
         </div>
+        <Link to="/import-data/quickbooks" className="btn btn-primary">{t("Move from QuickBooks")}</Link>
       </header>
-      <div className="ee-import-grid">
-        {[...IMPORT_CATALOG_ITEMS].sort((a, b) => Number(b.id in IMPORTERS) - Number(a.id in IMPORTERS)).map((item) => {
-          const IconComponent = getImportIcon(item.iconName);
-          const to = IMPORTERS[item.id];
-          return (
-            <button key={item.id} type="button" className="ee-import-tile" disabled={!to} style={to ? undefined : { opacity: 0.5, cursor: "not-allowed" }} onClick={() => navigate(to)}>
-              <span className="ee-import-icon-circle">
-                <IconComponent size={28} strokeWidth={SW} />
-              </span>
-              <span className="ee-import-tile-title">{item.title}</span>
-              {to ? null : <span className="muted small">Not available yet</span>}
-            </button>
-          );
-        })}
-      </div>
+      <Loadable resource={allowed}>
+        {() => (
+          <div className="ee-import-grid">
+            {IMPORT_CATALOG_ITEMS.map((item) => {
+              const to = address(item.id);
+              const Icon = getImportIcon(item.iconName);
+              return to ? (
+                <button key={item.id} type="button" className="ee-import-tile" onClick={() => navigate(to)}>
+                  <span className="ee-import-icon-circle"><Icon size={28} strokeWidth={SW} aria-hidden="true" /></span>
+                  <span className="ee-import-tile-title">{t(item.title)}</span>
+                </button>
+              ) : null;
+            })}
+          </div>
+        )}
+      </Loadable>
     </div>
   );
 }

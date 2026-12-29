@@ -1,4 +1,5 @@
-import { ChevronDown, ChevronUp, Lightbulb, MessageSquareText, MonitorPlay, Printer, RefreshCw, Settings, X } from "lucide-react";
+import { useTags } from "../../components/txn/tags";
+import { ChevronDown, ChevronUp, MonitorPlay, Printer, RefreshCw, Settings, X } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { AddCustomerDrawer } from "../../components/customers/AddCustomerDrawer";
 import { useFeedback } from "../../components/feedback";
@@ -15,16 +16,16 @@ import {
   productLinesSchema,
   productTax,
   productTotal,
+  openBundles,
 } from "../../components/txn/lines";
 import {
   AttachmentBox,
   CompanyBlock,
   DocPreview,
   ErrorBanner,
-  FeedbackModal,
   GridTools,
   LineGrid,
-  LogoPicker,
+  CompanyLogo,
   Modal,
   PartySelect,
   type PickedFile,
@@ -41,7 +42,7 @@ import {
   ValidationSummary,
 } from "../../components/txn/TxnKit";
 import { useCompany, usePartyCurrency } from "../../lib/company";
-import { amount, isoDay } from "../../lib/format";
+import { isoDay } from "../../lib/format";
 import { navigate, useLocation } from "../../lib/router";
 import { useResource, useSession } from "../../lib/session";
 import {
@@ -71,7 +72,7 @@ type UnbilledCost = { lineId: string; billNumber: string; supplierName: string; 
 type UnbilledTime = { timeActivityId: string; date: string; personName: string; service: string | null; itemId: string | null; taxCode: string | null; minutes: number; hours: number; hourlyRate: number; amount: number; description: string };
 
 const TITLES: Record<SalesDocKind, string> = { invoice: "Invoice", estimate: "Estimate", proposal: "Proposal", "sales-order": "Sales order" };
-const LIST_PAGE: Record<SalesDocKind, string> = { invoice: "/invoices", estimate: "/invoices", proposal: "/invoices", "sales-order": "/invoices" };
+const LIST_PAGE: Record<SalesDocKind, string> = { invoice: "/invoices", estimate: "/sales/estimates", proposal: "/sales/estimates", "sales-order": "/sales/estimates" };
 
 type Custom = Record<string, boolean>;
 const DEFAULT_CUSTOM: Custom = {
@@ -83,18 +84,11 @@ const DEFAULT_CUSTOM: Custom = {
   terms: true,
   docDate: true,
   dueDate: true,
-  lineNumber: true,
   sku: false,
   description: true,
   quantity: true,
   rate: true,
-  amount: true,
 };
-type Design = { color: string; printerFriendly: boolean; font: string };
-const DEFAULT_DESIGN: Design = { color: "#0077c5", printerFriendly: false, font: "Helvetica Neue" };
-const SWATCHES = ["#777777", "#000000", "#8b9cc0", "#4d5b6b", "#8bc57a", "#2aa5a8", "#0b78d1", "#9fc53b", "#2b6a1d", "#b0634c", "#f7900a", "#8f0a1b", "#86184f", "#f17fa7", "#b5068a", "#5d2a62"];
-const FONTS = ["Helvetica Neue", "Arial", "Georgia", "Times New Roman", "Verdana", "Plus Jakarta Sans"];
-
 function loadPref<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -143,9 +137,9 @@ type Form = {
 };
 
 export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
-  const { api, can } = useSession();
+  const { api, can, download } = useSession();
   const { toast } = useFeedback();
-  const { name: companyName } = useCompany();
+  const { name: companyName, ownsStock } = useCompany();
   const { query } = useLocation();
   const { customers, reload: reloadCustomers } = useCustomers();
   const { options: productOptions, items } = useProductOptions();
@@ -202,21 +196,18 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
   const [tour, setTour] = useState<number | null>(null);
   const [recurring, setRecurring] = useState(false);
   const [review, setReview] = useState<null | "send">(null);
-  const [feedback, setFeedback] = useState(false);
-  const [bannerOpen, setBannerOpen] = useState(true);
   const [showEditTotals, setShowEditTotals] = useState(false);
   const [custom, setCustom] = useState<Custom>(() => loadPref(`ee.custom.${kind}`, DEFAULT_CUSTOM));
-  const [design, setDesign] = useState<Design>(() => loadPref(`ee.design.${kind}`, DEFAULT_DESIGN));
   useEffect(() => {
     savePref(`ee.custom.${kind}`, custom);
   }, [custom, kind]);
-  useEffect(() => {
-    savePref(`ee.design.${kind}`, design);
-  }, [design, kind]);
 
   const customer = customers.find((c) => c.id === form.customerId);
   const currency = usePartyCurrency(customer?.currency);
   const partyName = customer?.name ?? form.leadName;
+  const emailStatus = useResource<{ configured: boolean }>(isInvoice && can("ar:manage") ? "/api/v1/ar/email/status" : null);
+  const serverMail = isInvoice && emailStatus.data?.configured === true;
+  const dims = useTags();
   const lineTax = useLineTaxCodes("sales", form.docDate);
   // A tax-exempt customer is billed without tax, whatever codes the lines carry (the server does the same).
   const taxExempt = Boolean(customer?.taxExempt);
@@ -257,6 +248,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
     const before = (n: string | number) => Number(n);
     setDueTouched(true);
     setTaxInside(false);
+    dims.load(inv.branchId);
     setForm((f) => ({
       ...f,
       customerId: inv.customer.id,
@@ -277,6 +269,8 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
             rate: fmt(before(l.net) / before(l.quantity)),
             amount: fmt(before(l.net)),
             tax: l.taxCode ?? "",
+            costCentre: l.costCentre ?? "",
+            project: l.project ?? "",
             // A correction keeps the time and costs the invoice charges; taking the line off frees them.
             ...(l.timeActivityId ? { timeActivityId: l.timeActivityId } : {}),
             ...(l.billableLineId ? { billableLineId: l.billableLineId } : {}),
@@ -406,12 +400,13 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
     });
   }
 
-  async function save(after: "stay" | "new" | "close" | "send" | "share" | "whatsapp") {
+  async function save(after: "stay" | "new" | "close" | "send" | "share" | "whatsapp", sendTo?: string) {
     setError("");
     if (!(await v.validate(schema, form))) {
       setTab("Edit");
       return;
     }
+    if (!(await dims.confirmMissing(filledProductLines(form.lines)))) return;
     setBusy(true);
     try {
       let number = form.number;
@@ -428,6 +423,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
             ...(showDeposit && num(form.depositReceived) > 0 ? { deposit: { amount: num(form.depositReceived), method: form.depositMethod } } : {}),
             invoiceDate: form.docDate,
             dueDate: form.dueDate,
+            ...dims.body,
             lines: pricedLines(),
             description: form.memo.trim() || form.note.trim() || undefined,
           }),
@@ -460,6 +456,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
             discountPct: num(form.discountPct) || 0,
             deposit,
             projectId: query.get("project") || null,
+            ...dims.body,
             meta: { paymentOptions: form.paymentOptions },
             lines: filledProductLines(form.lines).map((l) => ({
               ...productLinesPayload([l], productOptions, items)[0],
@@ -502,10 +499,16 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
         }
       }
       if (after === "send") {
-        const to = customer?.email || form.leadEmail;
+        const to = sendTo ?? "";
         const subject = `${title} ${number} from ${companyName}`;
         const body = `Dear ${partyName},\n\nPlease find ${title.toLowerCase()} ${number} for ${rwf(total, currency)}.\n\n${form.note}`;
-        window.location.href = `mailto:${encodeURIComponent(to ?? "")}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        if (serverMail) {
+          // The invoice is saved by now, so a failed email is reported on its own.
+          await api(`/api/v1/ar/invoices/${id}/email`, { method: "POST", body: JSON.stringify({ to }) }).then(
+            () => toast(`Invoice ${number} emailed to ${to}`),
+            (e: Error) => toast(`The invoice is saved, but the email didn't go: ${e.message}`, { error: true }),
+          );
+        } else window.location.href = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
       }
       if (after === "close") return navigate(LIST_PAGE[kind]);
       if (after === "new") return reset();
@@ -546,11 +549,12 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
   const columns = productColumns(productOptions, items, { date: !isOrder && Boolean(formPrefs.values.serviceDate), sku: custom.sku || Boolean(productPrefs.values.sku), qty: productPrefs.values.quantity !== false, product: productPrefs.values.column !== false, taxOptions: lineTax.options }).filter(
     (c) => (c.key !== "description" || custom.description) && (c.key !== "qty" || custom.quantity) && (c.key !== "rate" || custom.rate),
   );
+  columns.push(...dims.columns<ProductLine>());
   if (newInvoice && productPrefs.values.revenueRecognition === true) {
     const at = columns.findIndex((c) => c.key === "amount") + 1;
     columns.splice(at, 0, { key: "months", label: "Spread (months)", kind: "number", align: "right", width: "9%", placeholder: "" });
   }
-  // The ERP's last stock count for stock items on this form; shown only, never changed here.
+  // The latest stock count for stock items on this form; shown only.
   const onHand =
     productPrefs.values.onHand === false
       ? []
@@ -574,8 +578,6 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
         [isInvoice ? "Balance due" : `${title} total`, rwf(total, currency)],
       ]}
       note={form.note}
-      accent={design.printerFriendly ? "#333333" : design.color}
-      font={design.font}
     />
   );
 
@@ -592,10 +594,6 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
           </button>
         </>
       ) : null}
-      <span className="txn-sep" />
-      <button type="button" className="txn-link-btn" onClick={() => setFeedback(true)}>
-        <MessageSquareText size={18} /> Feedback
-      </button>
     </>
   );
 
@@ -616,8 +614,16 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
         </button>
       }
       center={
-        <button type="button" className="txn-foot-link" onClick={() => (setTab("PDF view"), setTimeout(() => window.print(), 50))}>
-          <Printer size={22} /> Print or download
+        <button
+          type="button"
+          className="txn-foot-link"
+          onClick={() =>
+            isInvoice
+              ? void download(`/api/v1/ar/invoices/${saved.id}/pdf`, `${saved.number}.pdf`).catch((e: Error) => toast(e.message, { error: true }))
+              : (setTab("PDF view"), setTimeout(() => window.print(), 50))
+          }
+        >
+          <Printer size={22} /> {isInvoice ? "Download PDF" : "Print"}
         </button>
       }
       right={
@@ -638,7 +644,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
       center={
         <>
           <button type="button" className="txn-foot-link" onClick={() => (setTab(isOrder ? "Edit" : "PDF view"), setTimeout(() => window.print(), 50))}>
-            <Printer size={22} /> {isOrder ? "Print" : "Print or download"}
+            <Printer size={22} /> Print
           </button>
           <span className="txn-vsep" />
           {isInvoice ? (
@@ -667,7 +673,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
       tab={tab}
       onTab={setTab}
       tabActions={tabActions}
-      right={panel ? <CustomisePanel title={docTitle} custom={custom} setCustom={setCustom} design={design} setDesign={setDesign} onClose={() => setPanel(false)} /> : undefined}
+      right={panel ? <CustomisePanel isOrder={isOrder} custom={custom} setCustom={setCustom} onClose={() => setPanel(false)} /> : undefined}
       footer={footer}
     >
       <ErrorBanner message={error} onClose={() => setError("")} />
@@ -678,29 +684,13 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
             <strong>
               {title} {saved.number} {isInvoice ? "posted" : "saved"}
             </strong>
-            {isInvoice ? "It's on the customer's account and in the general ledger." : "Saved in this browser — it doesn't post to the books."}
+            {isInvoice ? "It's on the customer's account and in the general ledger." : "Saved. It doesn't change the books until it becomes an invoice."}
           </div>
         </div>
       ) : null}
 
       {tab === "Email view" ? preview("email") : tab === "PDF view" ? preview("pdf") : (
         <fieldset className="txn-fieldset" disabled={locked} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-          {isQuote && bannerOpen ? (
-            <div className="txn-info-banner">
-              <Lightbulb size={28} />
-              <div>
-                <strong>Start work with a signed estimate</strong>
-                Enable e-signatures so customers can sign before accepting.{" "}
-                <button type="button" className="txn-link" onClick={() => (toast("E-signatures turned on for estimates"), setBannerOpen(false))}>
-                  <strong style={{ display: "inline" }}>Turn on e-signatures</strong>
-                </button>
-              </div>
-              <button type="button" className="txn-icon" aria-label="Dismiss" onClick={() => setBannerOpen(false)}>
-                <X size={22} />
-              </button>
-            </div>
-          ) : null}
-
           <div className="txn-doc-card" style={isOrder ? { border: 0 } : undefined}>
             <div className="txn-doc-card-top" style={isOrder ? { padding: "8px 24px 16px" } : undefined}>
               <div>
@@ -710,9 +700,9 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
               {!isOrder ? (
                 <div className="txn-doc-card-right">
                   <span className="txn-doc-balance">
-                    {isInvoice ? "Balance due (hidden)" : "Amount (hidden)"}: <strong>{rwf(total, currency)}</strong>
+                    {isInvoice ? "Balance due" : "Total"}: <strong>{rwf(total, currency)}</strong>
                   </span>
-                  <LogoPicker />
+                  <CompanyLogo />
                 </div>
               ) : null}
             </div>
@@ -904,15 +894,20 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
               <p className="muted small" style={{ margin: "6px 0 0" }}>Added at cost; change the amount to mark it up. Each cost can be charged once.</p>
             </section>
           ) : null}
-          {lineTax.options ? (
-            <TField label="Amounts are" className="w-md">
-              <Select value={taxInside ? "in" : "ex"} onChange={(x) => setTaxInside(x === "in")} options={[{ value: "ex", label: "Exclusive of tax" }, { value: "in", label: "Inclusive of tax" }]} searchable={false} />
-            </TField>
+          {dims.field || lineTax.options ? (
+            <div className="txn-row">
+              {dims.field}
+              {lineTax.options ? (
+                <TField label="Amounts are" className="w-md">
+                  <Select value={taxInside ? "in" : "ex"} onChange={(x) => setTaxInside(x === "in")} options={[{ value: "ex", label: "Exclusive of tax" }, { value: "in", label: "Inclusive of tax" }]} searchable={false} />
+                </TField>
+              ) : null}
+            </div>
           ) : null}
           <LineGrid
             columns={columns}
             rows={form.lines}
-            onChange={(rows) => set("lines", rows)}
+            onChange={(rows) => set("lines", openBundles(rows, items, productOptions, lineTax.options))}
             newRow={emptyProductLine}
             errors={v.errors}
             copy={false}
@@ -945,7 +940,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
           />
           {onHand.length ? (
             <p className="muted small" style={{ margin: "6px 0 0" }}>
-              On hand in the ERP: {onHand.map((i) => `${i.name} ${i.onHand ?? 0}${i.unit ? ` ${i.unit}` : ""}`).join(" · ")}
+              {ownsStock ? "In stock" : "On hand in the ERP"}: {onHand.map((i) => `${i.name} ${i.onHand ?? 0}${i.unit ? ` ${i.unit}` : ""}`).join(" · ")}
             </p>
           ) : null}
 
@@ -965,7 +960,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
               {custom.internalMemo ? (
                 <TextArea
                   className={isOrder ? "txn-label-light" : ""}
-                  label={isOrder ? "Internal memo (hidden)" : "Memo on statement (hidden)"}
+                  label={isOrder ? "Internal memo (not printed)" : "Memo on statement"}
                   value={form.memo}
                   onChange={(t) => set("memo", t)}
                   error={v.errors.memo}
@@ -1000,7 +995,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
                   <div className="txn-segment sm" role="radiogroup" aria-label="Deposit type">
                     {(["%", "RWF"] as const).map((m) => (
                       <button key={m} type="button" role="radio" aria-checked={form.depositMode === m} className={form.depositMode === m ? "on" : ""} onClick={() => set("depositMode", m)}>
-                        {m}
+                        {m === "%" ? m : currency}
                       </button>
                     ))}
                   </div>
@@ -1043,8 +1038,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
           }}
         />
       ) : null}
-      {recurring ? <RecurringModal kind={kind as TxnKind} defaultName={`${partyName || title} recurring`} partyName={partyName || undefined} amount={total} template={isInvoice ? { customerId: form.customerId, lines: pricedLines(), description: form.memo.trim() || form.note.trim() || undefined, dueInDays: daysBetween(form.docDate, form.dueDate) } : undefined} onClose={() => setRecurring(false)} /> : null}
-      {feedback ? <FeedbackModal onClose={() => setFeedback(false)} /> : null}
+      {recurring ? <RecurringModal kind={kind as TxnKind} defaultName={`${partyName || title} recurring`} partyName={partyName || undefined} amount={total} template={isInvoice ? { customerId: form.customerId, ...dims.body, lines: pricedLines(), description: form.memo.trim() || form.note.trim() || undefined, dueInDays: daysBetween(form.docDate, form.dueDate) } : undefined} onClose={() => setRecurring(false)} /> : null}
       {tour !== null ? <TourPopover step={tour} onStep={setTour} title={title} /> : null}
       {review ? (
         <ReviewModal
@@ -1053,9 +1047,10 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
           party={partyName}
           total={rwf(total, currency)}
           onClose={() => setReview(null)}
-          onSend={() => {
+          byServer={serverMail}
+          onSend={(to) => {
             setReview(null);
-            void save("send");
+            void save("send", to);
           }}
         >
           {preview("email")}
@@ -1093,139 +1088,44 @@ function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) =
   return <button type="button" role="switch" aria-checked={on} aria-label={label} className={`txn-toggle ${on ? "on" : ""}`} onClick={() => onChange(!on)} />;
 }
 
-function Accordion({ title, open, onToggle, children, aside }: { title: string; open: boolean; onToggle: () => void; children: ReactNode; aside?: ReactNode }) {
-  return (
-    <section className="txn-acc">
-      <button type="button" onClick={onToggle} aria-expanded={open}>
-        {title}
-        {aside}
-        {open ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
-      </button>
-      {open ? <div className="txn-acc-body">{children}</div> : null}
-    </section>
-  );
-}
-
-function CustomisePanel({
-  title,
-  custom,
-  setCustom,
-  design,
-  setDesign,
-  onClose,
-}: {
-  title: string;
-  custom: Custom;
-  setCustom: (c: Custom) => void;
-  design: Design;
-  setDesign: (d: Design) => void;
-  onClose: () => void;
-}) {
-  const [open, setOpen] = useState<string>("custom");
-  const [hex, setHex] = useState(design.color);
-  const hexValid = /^#[0-9a-fA-F]{6}$/.test(hex);
+/** Which fields this form shows. Kept on this device; what prints is set in Invoice design. */
+function CustomisePanel({ isOrder, custom, setCustom, onClose }: { isOrder: boolean; custom: Custom; setCustom: (c: Custom) => void; onClose: () => void }) {
   const row = (key: string, label: string) => (
     <div className="txn-acc-row" key={key}>
       <span>{label}</span>
       <Toggle on={custom[key]} onChange={(val) => setCustom({ ...custom, [key]: val })} label={label} />
     </div>
   );
+  const link = (label: string, action: string, to: string) => (
+    <div className="txn-acc-sub">
+      {label}
+      <button type="button" className="txn-link" onClick={() => navigate(to)}>
+        {action}
+      </button>
+    </div>
+  );
   return (
-    <aside className="txn-side" aria-label="Customise">
+    <aside className="txn-side" aria-label="Fields on this form">
       <div className="txn-side-head">
-        <h2>{title}</h2>
+        <h2>Fields on this form</h2>
         <button type="button" className="txn-icon" aria-label="Close panel" onClick={onClose}>
           <X size={22} />
         </button>
       </div>
-      <Accordion title="Customisation" open={open === "custom"} onToggle={() => setOpen(open === "custom" ? "" : "custom")}>
-        {row("shipTo", "Ship to")}
-        {row("billTo", "Bill to")}
+      <div className="txn-acc-body">
+        <p className="muted" style={{ margin: 0 }}>Choose what you fill in here. Your choice is kept on this device and doesn't change what prints.</p>
+        {isOrder ? [row("billTo", "Bill to"), row("shipTo", "Ship to"), row("number", "Sales order number"), row("docDate", "Date"), row("terms", "Terms"), row("dueDate", "Due date")] : null}
         {row("noteToCustomer", "Note to customer")}
-        {row("internalMemo", "Internal memo")}
-        {row("number", "Document number")}
-        {row("terms", "Terms")}
-        {row("docDate", "Document date")}
-        {row("dueDate", "Due date")}
-        <div className="txn-acc-sub">
-          Table content
-          <button type="button" className="txn-link" onClick={() => navigate("/settings/form-styles")}>
-            Edit labels
-          </button>
-        </div>
-        {row("lineNumber", "Line number")}
+        {row("internalMemo", isOrder ? "Internal memo" : "Memo on statement")}
+        <div className="txn-acc-sub">Columns</div>
         {row("sku", "SKU")}
         {row("description", "Description")}
         {row("quantity", "Quantity")}
         {row("rate", "Rate")}
-        {row("amount", "Amount")}
-        <div className="txn-acc-sub">
-          Custom fields
-          <button type="button" className="txn-link" onClick={() => navigate("/settings/custom-fields")}>
-            Manage
-          </button>
-        </div>
-        <div className="txn-acc-sub">
-          Multicurrency
-          <button type="button" className="txn-link" onClick={() => navigate("/currencies")}>
-            Set up
-          </button>
-        </div>
-      </Accordion>
-      <Accordion title="Design" open={open === "design"} onToggle={() => setOpen(open === "design" ? "" : "design")}>
-        <div className="txn-acc-row">
-          <strong>Modernised Template</strong>
-          <button type="button" className="txn-link" onClick={() => setDesign(DEFAULT_DESIGN)}>
-            Remove default
-          </button>
-        </div>
-        <label className="txn-check">
-          <input type="radio" checked readOnly /> Modern
-        </label>
-        <div className="txn-acc-sub">
-          Other Templates
-          <button type="button" className="txn-link" onClick={() => navigate("/settings/form-styles")}>
-            Add/Edit
-          </button>
-        </div>
-        <div className="txn-acc-sub">Colour</div>
-        <div className="txn-acc-row">
-          <span>Printer friendly</span>
-          <Toggle on={design.printerFriendly} onChange={(val) => setDesign({ ...design, printerFriendly: val })} label="Printer friendly" />
-        </div>
-        <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-          <span className="txn-swatch on" style={{ background: hexValid ? hex : design.color, flexShrink: 0 }} />
-          <input
-            className={`txn-input ${hexValid ? "" : "invalid"}`}
-            value={hex}
-            onChange={(e) => {
-              setHex(e.target.value);
-              if (/^#[0-9a-fA-F]{6}$/.test(e.target.value)) setDesign({ ...design, color: e.target.value });
-            }}
-            aria-label="Colour hex code"
-          />
-        </div>
-        {!hexValid ? <span className="field-error">Use a 6-digit hex colour like #0077c5</span> : null}
-        <div className="txn-swatches">
-          {SWATCHES.map((c) => (
-            <button key={c} type="button" className={`txn-swatch ${design.color === c ? "on" : ""}`} style={{ background: c }} aria-label={`Colour ${c}`} onClick={() => (setDesign({ ...design, color: c }), setHex(c))} />
-          ))}
-        </div>
-        <TField label="Font">
-          <Select value={design.font} onChange={(f) => setDesign({ ...design, font: f })} searchable={false} options={FONTS.map((f) => ({ value: f, label: f }))} />
-        </TField>
-      </Accordion>
-      <Accordion title="Customer reports" open={open === "reports"} onToggle={() => setOpen(open === "reports" ? "" : "reports")}>
-        <button type="button" className="txn-link" onClick={() => navigate("/reports/ageing")}>
-          Open sales order by item
-        </button>
-        <button type="button" className="txn-link" onClick={() => navigate("/reports/ageing")}>
-          Open sales order by customer
-        </button>
-        <button type="button" className="txn-link" onClick={() => navigate("/invoices")}>
-          Sales order list
-        </button>
-      </Accordion>
+        {link("Logo, colour and wording", "Invoice design", "/settings/form-styles")}
+        {link("Custom fields", "Manage", "/settings/custom-fields")}
+        {link("Other currencies", "Set up", "/currencies")}
+      </div>
     </aside>
   );
 }
@@ -1272,6 +1172,7 @@ function ReviewModal({
   party,
   total,
   onClose,
+  byServer,
   onSend,
   children,
 }: {
@@ -1280,7 +1181,8 @@ function ReviewModal({
   party: string;
   total: string;
   onClose: () => void;
-  onSend: () => void;
+  byServer: boolean;
+  onSend: (to: string) => void;
   children: ReactNode;
 }) {
   const [email, setEmail] = useState(to ?? "");
@@ -1301,7 +1203,7 @@ function ReviewModal({
             onClick={() => {
               if (!email.trim()) return setError(`Add ${party || "the customer"}'s email address`);
               if (!emailListValid(email)) return setError("Enter valid email addresses, separated by commas");
-              onSend();
+              onSend(email.trim());
             }}
           >
             Save and send
@@ -1309,7 +1211,7 @@ function ReviewModal({
         </>
       }
     >
-      <TField label="To" required error={error || undefined} hint="Opens your email app with the message ready to send">
+      <TField label="To" required error={error || undefined} hint={byServer ? "The invoice is attached as a PDF" : "Opens your email app with the message ready to send"}>
         <input className="txn-input" value={email} onChange={(e) => (setEmail(e.target.value), setError(""))} placeholder="Email (separate emails with a comma)" />
       </TField>
       <p className="muted" style={{ margin: 0 }}>

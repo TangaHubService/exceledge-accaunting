@@ -4,7 +4,8 @@ import jwt from "jsonwebtoken";
 import { env } from "../config/env";
 import { autonomousPrisma } from "../lib/prisma";
 import { effectiveAccess } from "../modules/users/access.service";
-import type { ErpTokenPayload } from "./auth";
+import { PRACTICE_HEADER, practiceIdFor } from "../lib/practice";
+import { type ErpTokenPayload, findApiKey } from "./auth";
 
 const WAIT_MS = 20_000;
 const POLL_MS = 150;
@@ -15,6 +16,8 @@ const SHOWS_SECRET = /^\/api\/v1\/(integration\/key|books\/api-keys|books\/webho
 
 /** Organization and user of a valid token. Without one the request goes on to be refused by sign-in as usual. */
 async function scopeOf(req: Request) {
+  const apiKey = await findApiKey(req);
+  if (apiKey) return { scope: `key:${apiKey.id}`, accessHash: createHash("sha256").update([...apiKey.scopes].sort().join(",")).digest("hex") };
   const header = req.headers.authorization;
   if (!header?.startsWith("Bearer ")) return null;
   try {
@@ -23,7 +26,7 @@ async function scopeOf(req: Request) {
     if (!p.userId || !org) return null;
     const access = await effectiveAccess({ erpOrganizationId: org, erpUserId: p.userId, email: p.email, erpRole: p.role });
     const accessHash = createHash("sha256").update([...access.capabilities].sort().join(",")).digest("hex");
-    return { scope: `${org}:${p.userId}`, accessHash };
+    return { scope: `${req.header(PRACTICE_HEADER) ? practiceIdFor(org) : org}:${p.userId}`, accessHash };
   } catch {
     return null;
   }

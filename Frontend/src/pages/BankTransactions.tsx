@@ -7,8 +7,8 @@ import { PAGE_SIZE_OPTIONS } from "../lib/pagination";
 import { financialAccountOptions, txnEffect, txnLabel, useFinancialAccounts } from "../lib/banking";
 import { useCompany } from "../lib/company";
 import { amount, date } from "../lib/format";
-import { setQueryParam, useLocation } from "../lib/router";
-import { useResource } from "../lib/session";
+import { navigate, setQueryParam, useLocation } from "../lib/router";
+import { useResource, useSession } from "../lib/session";
 import type { BankTransaction, BankTransactionKind, BankTransactionPage } from "../lib/types";
 import { BankingActions, type BankingForm, BankingFormHost } from "./Banking";
 
@@ -21,10 +21,12 @@ const GROUPS: Array<{ key: string; label: string; kinds: BankTransactionKind[] }
   { key: "counts", label: "Cash counts", kinds: ["CASH_COUNT"] },
 ];
 
-export function BankTransactions() {
+/** `deposits` is the same list, showing only money paid in. */
+export function BankTransactions({ deposits = false }: { deposits?: boolean }) {
+  const { can } = useSession();
   const { currency } = useCompany();
   const { query } = useLocation();
-  const show = query.get("show") ?? "all";
+  const show = deposits ? "in" : (query.get("show") ?? "all");
   const accountId = query.get("accountId") ?? "";
   const from = query.get("from") ?? "";
   const to = query.get("to") ?? "";
@@ -108,19 +110,33 @@ export function BankTransactions() {
 
   return (
     <>
-      <PageHeader title="Bank transactions" description="Receipts, payments, transfers and cash counts recorded in Banking." actions={<BankingActions onOpen={setOpen} />} />
+      <PageHeader
+        title={deposits ? "Deposits" : "All movements"}
+        description={deposits ? "Money paid into your bank, cash and mobile money accounts." : "Receipts, payments, transfers and cash counts recorded in Banking."}
+        actions={
+          deposits ? (
+            can("bank:manage") && (
+              <button type="button" className="btn btn-primary" onClick={() => navigate("/banking/deposit/new")}>
+                New deposit
+              </button>
+            )
+          ) : (
+            <BankingActions onOpen={setOpen} />
+          )
+        }
+      />
       <BankingFormHost open={open} onClose={() => setOpen(null)} onSaved={txns.reload} />
       {txnId && <TransactionDrawer id={txnId} onClose={() => setTxnId(null)} onChanged={txns.reload} />}
 
       <div className="filter-bar">
         <input className="input search" type="search" placeholder="Search number, reference, cheque or party" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search transactions" />
-        <div className="segmented" role="group" aria-label="Transaction type">
+        {!deposits && <div className="segmented" role="group" aria-label="Transaction type">
           {filters.map(([key, label]) => (
             <button key={key} type="button" className={show === key ? "on" : ""} onClick={() => filter("show", key === "all" ? null : key)}>
               {label}
             </button>
           ))}
-        </div>
+        </div>}
       </div>
       <div className="filter-bar">
         <Field label="Account">
@@ -145,7 +161,7 @@ export function BankTransactions() {
               pageSize={pageSize}
               showPagination={false}
               empty={
-                total === 0 && show === "all" && !accountId && !from && !to && !query.get("q") ? (
+                total === 0 && (deposits || show === "all") && !accountId && !from && !to && !query.get("q") ? (
                   <EmptyState title="No bank transactions yet" body="Money received, payments, transfers and cash counts recorded here appear in this list." />
                 ) : (
                   <EmptyState title="No transactions match" body="Try a different search, account, date range or type." />

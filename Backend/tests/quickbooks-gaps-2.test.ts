@@ -121,6 +121,18 @@ describe("Opening invoices and bills from another system", () => {
     expect(await errors()).toBe(0);
   });
 
+  it("opens the books with invoices older than they are, keeping how overdue they are", async () => {
+    const c = await customer("Old Debt Co");
+    const owed = async () => (await get("/ar/ageing?asOf=2026-01-31")).body.data.total;
+    const before = await owed();
+    expect((await post("/setup/open-items", { side: "customers", rows: [{ name: "Old Debt Co", number: "OLD-9", date: "2025-06-10", dueDate: "2025-07-10", amount: 900 }] })).body.data).toMatchObject({ succeeded: 1, failed: 0 });
+    const doc = await prisma.arInvoice.findFirstOrThrow({ where: { companyId, customerId: c } });
+    expect([doc.invoiceDate, doc.dueDate].map((d) => d!.toISOString().slice(0, 10))).toEqual(["2026-01-01", "2025-07-10"]);
+    expect(doc.description).toContain("dated 2025-06-10");
+    expect((await owed()) - before).toBe(900);
+    expect(await errors()).toBe(0);
+  });
+
   it("posts an open invoice once when two people import the same file together", async () => {
     const c = await customer("Race Co");
     const send = () => post("/setup/open-items", { side: "customers", rows: [{ name: "Race Co", number: "R-1", date: "2026-01-05", amount: 70 }, { name: "Race Co", number: "R-2", date: "2026-01-05", amount: -20 }] });

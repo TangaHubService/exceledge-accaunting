@@ -1,228 +1,120 @@
-import {
-  ArrowRight,
-  BarChart3,
-  Building2,
-  ChevronRight,
-  CornerDownLeft,
-  FileText,
-  HelpCircle,
-  LayoutGrid,
-  Receipt,
-  Search,
-  UserPlus,
-  Users,
-  X,
-} from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { FileText, LayoutList, Package, Search, Truck, UserRound, X } from "lucide-react";
+import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { SEARCH_EXPLORE, SEARCH_QUICK } from "../lib/dashboard-dummy";
-import { amount } from "../lib/format";
+import { date, money } from "../lib/format";
+import { useT } from "../lib/i18n";
+import { documentPath, type SearchResult } from "../lib/lists";
+import { type MenuOptions, menuPages } from "../lib/menu";
 import { navigate } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
-import { TXN_LABELS, type TxnKind } from "../lib/txn";
+import { ALL_REPORTS, reportHref } from "../lib/reports";
 
-const SW = 1.5;
-const FILTERS = ["All", "Transactions", "Contacts", "Reports", "Pages", "Help"] as const;
+type Hit = { key: string; group: string; icon: ReactNode; title: string; detail: string; to: string };
 
-/** The list each kind of transaction is found in. */
-const LIST_PATHS: Record<string, string> = {
-  invoice: "/invoices", payment: "/invoices", "credit-note": "/invoices", estimate: "/invoices", "sales-order": "/invoices", proposal: "/invoices",
-  bill: "/bills", "bill-payment": "/supplier-payments", "supplier-credit": "/suppliers", "purchase-order": "/suppliers", expense: "/expenses/list",
-  journal: "/journals", "bank-deposit": "/banking/transactions", cheque: "/banking/transactions", transfer: "/banking/transactions", "item-receipt": "/inventory/movements", "inventory-adjustment": "/inventory/movements", time: "/time/weekly",
+const LABELS: Record<string, string> = {
+  INVOICE: "Invoice", SALES_RECEIPT: "Sales receipt", ESTIMATE: "Estimate", SALES_ORDER: "Sales order", PROPOSAL: "Proposal", PAYMENT: "Payment", DEPOSIT: "Advance payment", CREDIT_NOTE: "Credit note", WRITE_OFF: "Bad debt written off", REFUND: "Refund",
+  BILL: "Bill", BILL_PAYMENT: "Bill payment", PURCHASE_ORDER: "Purchase order", ITEM_RECEIPT: "Goods received", EXPENSE: "Expense", JOURNAL: "Journal", QUANTITY: "Stock adjustment", VALUE: "Stock adjustment",
 };
 
-type Props = { open: boolean; onClose: () => void };
-
-export function SearchWorkspace({ open, onClose }: Props) {
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]>("All");
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setQuery("");
-    setFilter("All");
-    const t = window.setTimeout(() => inputRef.current?.focus(), 40);
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.clearTimeout(t);
-      document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [open, onClose]);
-
-  const { can } = useSession();
-  const [term, setTerm] = useState("");
-  useEffect(() => {
-    const t = window.setTimeout(() => setTerm(query.trim()), 250);
-    return () => window.clearTimeout(t);
-  }, [query]);
-  const found = useResource<{ rows: Array<{ id: string; kind: TxnKind; number: string; party: string; amount: number }> }>(
-    open && can("report:view") ? `/api/v1/workspace/transactions?pageSize=8${term ? `&q=${encodeURIComponent(term)}` : ""}` : null,
-  );
-  const recent = useMemo(() => {
-    if (filter !== "All" && filter !== "Transactions") return [];
-    return (found.data?.rows ?? []).map((r) => {
-      const tag = TXN_LABELS[r.kind] ?? r.kind;
-      return { id: r.id, title: `${tag} ${r.number}`.trim(), subtitle: [r.party, amount(r.amount)].filter(Boolean).join(" · "), tag, tone: "invoice" as string, to: LIST_PATHS[r.kind] ?? "/reports/standard" };
-    });
-  }, [found.data, filter]);
-
+export function SearchWorkspace({ open, onClose, options }: { open: boolean; onClose: () => void; options: MenuOptions }) {
   if (!open) return null;
+  return createPortal(<SearchBox onClose={onClose} options={options} />, document.body);
+}
 
-  function go(to: string) {
+function SearchBox({ onClose, options }: { onClose: () => void; options: MenuOptions }) {
+  const t = useT();
+  const { can } = useSession();
+  const [text, setText] = useState("");
+  const [term, setTerm] = useState("");
+  const [at, setAt] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    input.current?.focus();
+    return () => previous?.focus();
+  }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setTerm(text.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [text]);
+
+  const found = useResource<SearchResult>(term.length > 1 ? `/api/v1/workspace/search?q=${encodeURIComponent(term)}` : null);
+  const pages = useMemo(() => menuPages(can, options), [can, options]);
+
+  const hits = useMemo<Hit[]>(() => {
+    const q = text.trim().toLowerCase();
+    const size = 17;
+    const page = pages
+      .filter((p) => !q || t(p.label).toLowerCase().includes(q) || p.label.toLowerCase().includes(q))
+      .slice(0, q ? 6 : 8)
+      .map((p) => ({ key: `p${p.to}${p.label}`, group: "Pages", icon: <LayoutList size={size} />, title: t(p.label), detail: p.group.split(" · ").map((x) => t(x)).join(" · "), to: p.to }));
+    if (!q) return page;
+    const reports = can("report:view")
+      ? ALL_REPORTS.filter((r) => r.name.toLowerCase().includes(q)).slice(0, 5).map((r) => ({ key: `r${r.name}`, group: "Reports", icon: <FileText size={size} />, title: r.name, detail: "", to: reportHref(r) }))
+      : [];
+    const d = found.data;
+    return [
+      ...(d?.customers ?? []).map((c) => ({ key: c.id, group: "Customers", icon: <UserRound size={size} />, title: c.name, detail: c.code, to: `/customers/${c.id}` })),
+      ...(d?.suppliers ?? []).map((s) => ({ key: s.id, group: "Suppliers", icon: <Truck size={size} />, title: s.name, detail: s.code, to: `/suppliers/${s.id}` })),
+      ...(d?.documents ?? []).map((x) => ({ key: x.id, group: "Documents", icon: <FileText size={size} />, title: `${t(x.list === "supplier-credits" ? "Supplier credit" : (LABELS[x.kind] ?? x.kind))} ${x.number}`, detail: [x.party, date(x.date), money(x.amount, x.currency)].filter(Boolean).join(" · "), to: documentPath(x.list, x) })),
+      ...(d?.items ?? []).map((i) => ({ key: i.id, group: "Products", icon: <Package size={size} />, title: i.name, detail: i.sku ?? "", to: `/products-services?q=${encodeURIComponent(i.name)}` })),
+      ...page,
+      ...reports,
+    ];
+  }, [text, found.data, pages, can, t]);
+
+  useEffect(() => setAt(0), [text, found.data]);
+  useEffect(() => {
+    // Newer browsers return a promise here, which an effect must not return.
+    void list.current?.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+  }, [at]);
+
+  function go(hit: Hit | undefined) {
+    if (!hit) return;
     onClose();
-    navigate(to);
+    navigate(hit.to);
+  }
+  function onKey(e: KeyboardEvent) {
+    if (e.key === "Escape") onClose();
+    else if (e.key === "Enter" && e.target === input.current) go(hits[at]);
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      setAt((i) => Math.max(0, Math.min(hits.length - 1, i + (e.key === "ArrowDown" ? 1 : -1))));
+    }
   }
 
-  return createPortal(
-    <div className="ee-modal-root" role="presentation">
-      <button type="button" className="ee-modal-backdrop" aria-label="Close search" onClick={onClose} />
-      <div
-        className="ee-search-ws"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="ee-search-ws-title"
-        onMouseDown={(e) => e.stopPropagation()}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <header className="ee-search-ws-head">
-          <div className="ee-search-ws-brand">
-            <LayoutGrid size={18} strokeWidth={SW} />
-            <strong id="ee-search-ws-title">Search workspace</strong>
-          </div>
-          <div className="ee-search-ws-head-actions">
-            <span className="ee-search-ws-esc">Esc to close</span>
-            <button type="button" className="ee-customise-close" onClick={onClose} aria-label="Close">
-              <X size={18} strokeWidth={SW} />
-            </button>
-          </div>
-        </header>
-
-        <label className="ee-search-ws-input">
-          <Search size={18} strokeWidth={SW} aria-hidden="true" />
-          <input
-            ref={inputRef}
-            type="search"
-            placeholder="Find a transaction, contact, report or page..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            aria-label="Search workspace"
-          />
-        </label>
-
-        <div className="ee-search-ws-filters" role="tablist" aria-label="Result types">
-          {FILTERS.map((f) => (
-            <button
-              key={f}
-              type="button"
-              role="tab"
-              aria-selected={filter === f}
-              className={`ee-search-ws-filter ${filter === f ? "active" : ""}`}
-              onClick={() => setFilter(f)}
-            >
-              {f}
-            </button>
-          ))}
+  const waiting = term.length > 1 && (found.loading || term !== text.trim());
+  return (
+    <div className="find" onKeyDown={onKey}>
+      <div className="find-back" onClick={onClose} aria-hidden="true" />
+      <div className="find-box" role="dialog" aria-modal="true" aria-label={t("Search")}>
+        <div className="find-head">
+          <Search size={19} aria-hidden="true" />
+          <input ref={input} type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder={t("Search customers, documents, amounts or pages")} aria-label={t("Search")} aria-controls="find-hits" aria-activedescendant={hits[at] ? `find-${at}` : undefined} role="combobox" aria-expanded="true" autoComplete="off" />
+          <button type="button" className="ee-icon-btn" onClick={onClose} aria-label={t("Close")}>
+            <X size={18} />
+          </button>
         </div>
-
-        <div className="ee-search-ws-body">
-          <div className="ee-search-ws-main">
-            <h3>{term ? "Matching transactions" : "Latest transactions"}</h3>
-            <ul className="ee-search-ws-recent">
-              {recent.map((item) => (
-                <li key={item.id}>
-                  <button type="button" className="ee-search-ws-hit" onClick={() => go(item.to)}>
-                    <span className={`ee-search-ws-hit-icon ${item.tone}`}>
-                      {item.tone === "invoice" ? (
-                        <FileText size={18} strokeWidth={SW} />
-                      ) : item.tone === "page" ? (
-                        <Building2 size={18} strokeWidth={SW} />
-                      ) : (
-                        <BarChart3 size={18} strokeWidth={SW} />
-                      )}
-                    </span>
-                    <span className="ee-search-ws-hit-meta">
-                      <strong>{item.title}</strong>
-                      <small>{item.subtitle}</small>
-                    </span>
-                    <span className={`ee-search-ws-tag ${item.tone}`}>{item.tag}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-
-            <h3>Quick actions</h3>
-            <div className="ee-search-ws-quick">
-              {SEARCH_QUICK.map((a) => (
-                <button key={a.label} type="button" className="ee-search-ws-qa" onClick={() => go(a.to)}>
-                  {a.icon === "invoice" ? (
-                    <FileText size={16} strokeWidth={SW} />
-                  ) : a.icon === "expense" ? (
-                    <Receipt size={16} strokeWidth={SW} />
-                  ) : (
-                    <UserPlus size={16} strokeWidth={SW} />
-                  )}
-                  {a.label}
-                </button>
-              ))}
+        <div className="find-hits" id="find-hits" role="listbox" ref={list} aria-label={t("Results")} aria-busy={waiting}>
+          {hits.map((h, i) => (
+            <div key={h.key} role="presentation">
+              {h.group !== hits[i - 1]?.group && <div className="find-group">{t(h.group)}</div>}
+              <button id={`find-${i}`} type="button" role="option" aria-selected={i === at} tabIndex={-1} className={`find-hit ${i === at ? "on" : ""}`} onMouseEnter={() => setAt(i)} onClick={() => go(h)}>
+                {h.icon}
+                <span>
+                  <strong>{h.title}</strong>
+                  {h.detail && <small>{h.detail}</small>}
+                </span>
+              </button>
             </div>
-
-            <button type="button" className="ee-search-ws-advanced" onClick={() => go("/journals")}>
-              Advanced transaction search
-              <ArrowRight size={14} strokeWidth={SW} />
-            </button>
-          </div>
-
-          <aside className="ee-search-ws-side">
-            <h3>Explore your workspace</h3>
-            <ul className="ee-search-ws-explore">
-              {SEARCH_EXPLORE.map((e) => (
-                <li key={e.label}>
-                  <button type="button" className="ee-search-ws-explore-item" onClick={() => go(e.to)}>
-                    <span className="ee-search-ws-explore-icon">
-                      {e.label === "Transactions" ? (
-                        <FileText size={16} strokeWidth={SW} />
-                      ) : e.label === "Contacts" ? (
-                        <Users size={16} strokeWidth={SW} />
-                      ) : e.label === "Reports" ? (
-                        <BarChart3 size={16} strokeWidth={SW} />
-                      ) : (
-                        <HelpCircle size={16} strokeWidth={SW} />
-                      )}
-                    </span>
-                    <span>
-                      <strong>{e.label}</strong>
-                      <small>{e.hint}</small>
-                    </span>
-                    <ChevronRight size={14} strokeWidth={SW} className="muted" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-
-          </aside>
+          ))}
+          {found.error && <p className="find-note bad" role="alert">{found.error}</p>}
+          {!found.error && waiting && <p className="find-note">{t("Searching…")}</p>}
+          {!found.error && !waiting && !hits.length && <p className="find-note">{t("Nothing found for “{q}”. Try a name, a number such as INV-0001, or an amount.", { q: text.trim() })}</p>}
         </div>
-
-        <footer className="ee-search-ws-foot">
-          <span>
-            <kbd>↑</kbd>
-            <kbd>↓</kbd> Navigate
-          </span>
-          <span>
-            <CornerDownLeft size={12} strokeWidth={2} /> Open
-          </span>
-          <span>
-            <kbd>Esc</kbd> Close
-          </span>
-        </footer>
       </div>
-    </div>,
-    document.body,
+    </div>
   );
 }

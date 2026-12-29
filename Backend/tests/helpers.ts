@@ -69,12 +69,16 @@ export async function activateCompany(
   await request(app).get("/api/v1/setup/dashboard").set(headers);
   await request(app).put("/api/v1/setup/profile").set(headers).send({ registeredName: profile.name, taxIdentificationNumber: profile.tin, country: "RW" });
   await request(app).put("/api/v1/setup/business-info").set(headers).send({ accountingBasis: "ACCRUAL", reportingFramework: "IFRS_SME" });
-  await request(app).post("/api/v1/setup/financial-years").set(headers).send({
-    name: "FY 2026",
-    startDate: "2026-01-01",
-    endDate: "2026-12-31",
-    periodFrequency: "MONTHLY",
-  });
+  // Suites use 2026 dates, and some documents are dated today, so every year up to this one needs periods.
+  for (let year = 2026; year <= Math.max(2026, new Date().getUTCFullYear()); year++) {
+    await request(app).post("/api/v1/setup/financial-years").set(headers).send({
+      name: `FY ${year}`,
+      startDate: `${year}-01-01`,
+      endDate: `${year}-12-31`,
+      periodFrequency: "MONTHLY",
+      isCurrent: year === 2026,
+    });
+  }
   await request(app).put("/api/v1/setup/currency").set(headers).send({ functionalCurrency: "RWF" });
   await request(app).put("/api/v1/setup/policies").set(headers).send({ inventoryValuationMethod: "WEIGHTED_AVERAGE" });
   await request(app).put("/api/v1/setup/localization").set(headers).send({ countryOfRegistration: "RW", localizationPackage: "RW", taxAuthority: "RRA" });

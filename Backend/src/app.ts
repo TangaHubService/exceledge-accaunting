@@ -3,18 +3,23 @@ import cors from "cors";
 import express, { type Router } from "express";
 import "express-async-errors";
 import { env } from "./config/env";
+import { assistantRouter } from "./modules/assistant/assistant.routes";
+import { onlinePaymentsRouter, publicPaymentsRouter } from "./modules/payments/online-payments.routes";
 import { apRouter } from "./modules/ap/ap.routes";
 import { arRouter } from "./modules/ar/ar.routes";
 import { publicRouter, salesRouter } from "./modules/ar/sales-settings.routes";
 import { purchasesRouter } from "./modules/ap/expense-settings.routes";
 import { auditRouter } from "./modules/audit/audit.routes";
+import { importsRouter } from "./modules/imports/imports.routes";
 import { coaRouter } from "./modules/coa/coa.routes";
+import { emailsRouter } from "./modules/notifications/outbound-email.routes";
 import { exceptionsRouter, integrationRouter } from "./modules/integration/integration.routes";
 import { bankingRouter } from "./modules/banking/banking.routes";
 import { inventoryRouter } from "./modules/inventory/inventory.routes";
 import { taxRouter } from "./modules/tax/tax.routes";
 import { expenseRouter } from "./modules/expense/expense.routes";
 import { booksRouter } from "./modules/books/books.routes";
+import { reportSchedulesRouter } from "./modules/books/report-schedules.routes";
 import { recurringRouter } from "./modules/books/recurring-templates.routes";
 import { faRouter } from "./modules/fixed-assets/fa.routes";
 import { journalsRouter } from "./modules/journals/journal.routes";
@@ -29,6 +34,7 @@ import { rateLimit } from "./middleware/rate-limit";
 import { safeErrors } from "./middleware/safe-errors";
 import { idempotency } from "./middleware/idempotency";
 import { processPendingEvents } from "./modules/integration/integration.service";
+import { platformRouter } from "./modules/platform/platform.routes";
 import { openApiDocument } from "./modules/platform/openapi";
 
 export function createApp() {
@@ -49,7 +55,9 @@ export function createApp() {
   app.use(safeErrors);
   app.use("/api/v1/integration", rateLimit(env.integrationRateLimitPerMinute));
   app.use(/^\/api\/v1\/(?!integration\/)/, rateLimit(env.rateLimitPerMinute));
-  app.use("/api/v1/banking", express.json({ limit: "8mb" }));
+  app.use(["/api/v1/banking", "/api/v1/imports"], express.json({ limit: "8mb" }));
+  // The provider signs the exact bytes it sent, so they are kept beside the parsed body.
+  app.use("/api/v1/public/paypack", express.json({ limit: "256kb", verify: (req, _res, buf) => void ((req as express.Request & { rawBody?: Buffer }).rawBody = buf) }));
   app.use(express.json({ limit: "2mb" }));
   app.use("/api/v1", idempotency);
 
@@ -65,10 +73,14 @@ export function createApp() {
   const mounts: Array<[string, Router]> = [
     ["/api/v1/setup", setupRouter],
     ["/api/v1/coa", coaRouter],
+    ["/api/v1/imports", importsRouter],
     ["/api/v1/ar", arRouter],
     ["/api/v1/sales", salesRouter],
     ["/api/v1/purchases", purchasesRouter],
+    ["/api/v1/public", publicPaymentsRouter],
     ["/api/v1/public", publicRouter],
+    ["/api/v1/online-payments", onlinePaymentsRouter],
+    ["/api/v1/assistant", assistantRouter],
     ["/api/v1/ap", apRouter],
     ["/api/v1/inventory", inventoryRouter],
     ["/api/v1/banking", bankingRouter],
@@ -82,12 +94,15 @@ export function createApp() {
     ["/api/v1/audit", auditRouter],
     ["/api/v1/books", booksRouter],
     ["/api/v1/recurring", recurringRouter],
+    ["/api/v1/emails", emailsRouter],
+    ["/api/v1/report-schedules", reportSchedulesRouter],
     ["/api/v1/commercial", commercialRouter],
     ["/api/v1/projects", projectsRouter],
     ["/api/v1/tasks", tasksRouter],
     ["/api/v1/team", teamRouter],
     ["/api/v1/time-billing", timeBillingRouter],
     ["/api/v1/workspace", workspaceRouter],
+    ["/api/v1/platform", platformRouter],
     ["/api/v1/users", usersRouter],
     ["/api/v1/access", accessRouter],
   ];

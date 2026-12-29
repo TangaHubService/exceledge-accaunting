@@ -1,3 +1,5 @@
+import { emitWebhook } from "../platform/webhook.service";
+import { eventFor, recordRef } from "../platform/records";
 import { prisma } from "../../lib/prisma";
 
 export async function writeAudit(input: {
@@ -13,6 +15,8 @@ export async function writeAudit(input: {
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const event = input.companyId && input.entityId ? eventFor(input.entityType, input.action) : undefined;
+  if (event) await emitWebhook(input.companyId!, event, recordRef(input.entityType, input.entityId!));
   return prisma.auditEvent.create({
     data: {
       companyId: input.companyId ?? undefined,

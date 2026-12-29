@@ -1,3 +1,5 @@
+import type { PartyFields } from "../../components/txn/lines";
+import { tagsOf, useTags } from "../../components/txn/tags";
 import { ChevronDown, ChevronRight, ChevronsUpDown } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useFeedback } from "../../components/feedback";
@@ -22,11 +24,11 @@ import {
   useValidation,
   ValidationSummary,
 } from "../../components/txn/TxnKit";
-import { financialAccountOptions, useFinancialAccounts } from "../../lib/banking";
+import { financialAccountOptions, type UndepositedReceipt, useFinancialAccounts } from "../../lib/banking";
 import { useCompany } from "../../lib/company";
-import { amount, isoDay } from "../../lib/format";
+import { amount, date, humanize, isoDay } from "../../lib/format";
 import { navigate } from "../../lib/router";
-import { useSession } from "../../lib/session";
+import { ApiError, useResource, useSession } from "../../lib/session";
 import {
   BANK_TXN_METHODS,
   indexTxn,
@@ -53,7 +55,7 @@ function Privacy() {
 
 /* ── Bank deposit (165) ────────────────────────────────── */
 
-type DepositLine = { from: string; account: string; description: string; method: string; ref: string; amount: string };
+type DepositLine = { from: string; account: string; description: string; method: string; ref: string; amount: string } & PartyFields;
 const emptyDeposit = (): DepositLine => ({ from: "", account: "", description: "", method: "", ref: "", amount: "" });
 const DEPOSIT_KEYS = ["from", "account", "description", "method", "ref", "amount"];
 
@@ -65,13 +67,14 @@ export function BankDepositForm() {
   const payees = usePayees();
   const allocation = useAccountOptions();
   const v = useValidation();
-  const blank = () => ({ account: "", date: isoDay(), memo: "", trackReturns: false, cashBackTo: "", cashBackMemo: "", cashBack: "", lines: [emptyDeposit(), emptyDeposit()] });
+  const blank = () => ({ account: "", date: isoDay(), memo: "", cashBackTo: "", cashBackMemo: "", cashBack: "", lines: [emptyDeposit(), emptyDeposit()] });
   const [form, setForm] = useState(blank);
   const [files, setFiles] = useState<PickedFile[]>([]);
   const [open, setOpen] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [recurring, setRecurring] = useState(false);
+  const dims = useTags();
   const bankOptions = financialAccountOptions(banks.data ?? []);
   const bank = banks.data?.find((b) => b.id === form.account);
   const glOfBanks = new Set((banks.data ?? []).map((b) => b.glAccountId));
@@ -79,7 +82,12 @@ export function BankDepositForm() {
   const filled = form.lines.filter((l) => !isBlankRow(l, DEPOSIT_KEYS));
   const fundsTotal = filled.reduce((s, l) => s + num(l.amount), 0);
   const cashBack = num(form.cashBack) || 0;
-  const total = fundsTotal - cashBack;
+  const waiting = useResource<UndepositedReceipt[]>("/api/v1/banking/undeposited");
+  const [picked, setPicked] = useState<string[]>([]);
+  const receipts = waiting.data ?? [];
+  const chosen = receipts.filter((r) => picked.includes(r.id));
+  const receiptsTotal = Math.round(chosen.reduce((s, r) => s + r.amount, 0) * 100) / 100;
+  const total = receiptsTotal + fundsTotal - cashBack;
 
   const schema = yup.object({
     account: yup.string().required("Choose the account you're depositing into"),
@@ -97,8 +105,8 @@ export function BankDepositForm() {
           }),
         }),
       )
-      .test("some", "Add at least one line of funds", (rows) => (rows ?? []).some((r) => !isBlankRow(r as DepositLine, DEPOSIT_KEYS))),
-    cashBack: yup.string().test("cb", "Cash back can't be more than the funds deposited", (val) => !val || (num(val) >= 0 && num(val) <= fundsTotal)),
+      .test("some", receipts.length ? "Choose a received payment, or add at least one line of funds" : "Add at least one line of funds", (rows) => chosen.length > 0 || (rows ?? []).some((r) => !isBlankRow(r as DepositLine, DEPOSIT_KEYS))),
+    cashBack: yup.string().test("cb", "Cash back can't be more than the funds deposited", (val) => !val || (num(val) >= 0 && num(val) <= receiptsTotal + fundsTotal)),
     cashBackTo: yup
       .string()
       .test("need", "Choose where the cash back goes", function (val) {
@@ -109,6 +117,12 @@ export function BankDepositForm() {
       }),
     memo: yup.string().max(1000, "Use 1,000 characters or fewer"),
   });
+
+  const depositLines = () =>
+    filled.map((l) => {
+      const from = payees.lookup(l.from)?.name;
+      return { accountId: l.account, amount: Math.round(num(l.amount) * 100) / 100, description: [from, l.description.trim(), l.ref && `Ref ${l.ref}`].filter(Boolean).join(" · ").slice(0, 300) || undefined, ...tagsOf(l) };
+    });
 
   async function save(after: "new" | "close") {
     setError("");
@@ -126,16 +140,17 @@ export function BankDepositForm() {
           partyType: firstParty ? firstParty.kind.toUpperCase() : undefined,
           partyName: firstParty?.name,
           description: form.memo.trim() || "Bank deposit",
+          ...dims.body,
           cashBack: cashBack > 0 ? { toAccountId: form.cashBackTo, amount: Math.round(cashBack * 100) / 100, description: form.cashBackMemo.trim() || "Cash back from deposit" } : undefined,
-          lines: filled.map((l) => {
-            const from = payees.lookup(l.from)?.name;
-            return { accountId: l.account, amount: Math.round(num(l.amount) * 100) / 100, description: [from, l.description.trim(), l.ref && `Ref ${l.ref}`].filter(Boolean).join(" · ").slice(0, 300) || undefined };
-          }),
+          receiptIds: chosen.length ? chosen.map((r) => r.id) : undefined,
+          lines: filled.length ? depositLines() : undefined,
         }),
       });
       indexTxn({ id: t.id, kind: "bank-deposit", number: t.number, date: form.date, party: firstParty?.name ?? "", amount: total, memo: form.memo, status: "Posted", posted: true });
       toast(`Deposit ${t.number} of ${rwf(total, currency)} recorded`);
       if (after === "close") return navigate("/banking");
+      setPicked([]);
+      waiting.reload();
       setForm(blank());
       setFiles([]);
     } catch (e) {
@@ -151,7 +166,7 @@ export function BankDepositForm() {
       kind="bank-deposit"
       brand={false}
       onClose={() => navigate("/banking")}
-      actions={["feedback", "help", "close"]}
+      actions={["help", "close"]}
       footer={
         <TxnFooter
           left={<CancelButton onClick={() => navigate("/banking")} />}
@@ -185,11 +200,53 @@ export function BankDepositForm() {
         </div>
       </HeaderBand>
 
+      {receipts.length ? (
+        <section style={{ marginBottom: 28 }}>
+          <h2 className="section-title">Payments received, not yet banked</h2>
+          <p className="muted small" style={{ margin: "4px 0 10px" }}>Tick the payments in this deposit. The bank account gets one amount, as on your bank statement.</p>
+          <div className="table-wrap">
+            <table className="table fit-sm">
+              <thead>
+                <tr>
+                  <th style={{ width: 44 }}>
+                    <input type="checkbox" aria-label="Choose all payments" checked={chosen.length === receipts.length} onChange={(e) => (setPicked(e.target.checked ? receipts.map((r) => r.id) : []), v.clear("lines"))} />
+                  </th>
+                  <th>Customer</th>
+                  <th className="nowrap hide-sm">Date</th>
+                  <th className="hide-sm">Payment</th>
+                  <th className="num">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {receipts.map((r) => (
+                  <tr key={r.id}>
+                    <td>
+                      <input type="checkbox" aria-label={`${r.number} from ${r.customerName}`} checked={picked.includes(r.id)} onChange={(e) => (setPicked((p) => (e.target.checked ? [...p, r.id] : p.filter((x) => x !== r.id))), v.clear("lines"))} />
+                    </td>
+                    <td>
+                      {r.customerName}
+                      <span className="sub show-sm">{[r.number, date(r.date)].join(" · ")}</span>
+                    </td>
+                    <td className="nowrap hide-sm">{date(r.date)}</td>
+                    <td className="hide-sm">
+                      {r.number}
+                      <span className="sub">{[humanize(r.method), r.reference].filter(Boolean).join(" · ")}</span>
+                    </td>
+                    <td className="num">{fmt(r.amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p style={{ textAlign: "right", fontWeight: 650, margin: "10px 0 0" }}>Payments chosen: {rwf(receiptsTotal, currency)}</p>
+        </section>
+      ) : null}
       <button type="button" className="txn-collapser" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         {open ? <ChevronDown size={24} /> : <ChevronRight size={24} />} Add funds to this deposit
       </button>
       {open ? (
         <>
+          {dims.field ? <div className="txn-row">{dims.field}</div> : null}
           <LineGrid
             columns={[
               { key: "from", label: "RECEIVED FROM", kind: "select", options: payees.options, width: "16%" },
@@ -198,6 +255,7 @@ export function BankDepositForm() {
               { key: "method", label: "PAYMENT METHOD", kind: "select", options: BANK_TXN_METHODS, width: "16%" },
               { key: "ref", label: "REF NO.", width: "11%" },
               { key: "amount", label: "AMOUNT", kind: "money", align: "right", width: "13%" },
+              ...dims.columns<DepositLine>(true),
             ]}
             rows={form.lines}
             onChange={(rows) => (setForm((f) => ({ ...f, lines: rows })), v.clear("lines"))}
@@ -211,15 +269,10 @@ export function BankDepositForm() {
           </div>
         </>
       ) : null}
-      <label className="txn-check" style={{ marginBottom: 22 }}>
-        <input type="checkbox" checked={form.trackReturns} onChange={(e) => setForm((f) => ({ ...f, trackReturns: e.target.checked }))} /> Track returns for customers
-      </label>
-      {form.trackReturns ? <p className="muted" style={{ marginTop: -12 }}>Choose the customer under Received from on each returned line so it shows on their history.</p> : null}
-
       <div className="txn-lower" style={{ gap: 26 }}>
         <TextArea label="Memo" value={form.memo} onChange={(t) => setForm((f) => ({ ...f, memo: t }))} error={v.errors.memo} className="w-xl" rows={4} />
         <div style={{ flex: 1, display: "grid", gap: 26 }}>
-          <div className="txn-row" style={{ flexWrap: "nowrap" }}>
+          <div className="txn-row">
             <TField label="Cash back goes to" error={v.errors.cashBackTo} className="grow">
               <Select value={form.cashBackTo} onChange={(a) => (setForm((f) => ({ ...f, cashBackTo: a })), v.clear("cashBackTo"))} options={bankOptions} placeholder="Cash and cash equivalents" invalid={Boolean(v.errors.cashBackTo)} />
             </TField>
@@ -240,7 +293,7 @@ export function BankDepositForm() {
         <AttachmentBox files={files} onChange={setFiles} showExisting={false} />
       </TField>
       {files.length ? <p className="muted">Bank transactions don't store files yet — keep deposit slips with your records.</p> : null}
-      {recurring ? <RecurringModal kind="bank-deposit" defaultName="Recurring deposit" onClose={() => setRecurring(false)} /> : null}
+      {recurring ? <RecurringModal kind="bank-deposit" defaultName="Recurring deposit" amount={fundsTotal || undefined} template={{ financialAccountId: form.account, description: form.memo.trim() || "Bank deposit", ...dims.body, lines: depositLines() }} onClose={() => setRecurring(false)} /> : null}
     </TxnPage>
   );
 }
@@ -310,7 +363,7 @@ export function TransferForm() {
       kind="transfer"
       brand={false}
       onClose={() => navigate("/banking")}
-      actions={["feedback", "help", "close"]}
+      actions={["help", "close"]}
       footer={
         <TxnFooter
           left={<CancelButton tone="blue" onClick={() => navigate("/banking")} />}
@@ -353,14 +406,14 @@ export function TransferForm() {
         </TField>
       </div>
       <Privacy />
-      {recurring ? <RecurringModal kind="transfer" defaultName="Recurring transfer" onClose={() => setRecurring(false)} /> : null}
+      {recurring ? <RecurringModal kind="transfer" defaultName="Recurring transfer" partyName={from && to ? `${from.name} → ${to.name}` : undefined} amount={amt || undefined} template={{ fromAccountId: form.from, toAccountId: form.to, amount: Math.round(amt * 100) / 100, description: form.memo.trim() || undefined }} onClose={() => setRecurring(false)} /> : null}
     </TxnPage>
   );
 }
 
 /* ── Journal entry (167–168) ───────────────────────────── */
 
-type JournalLine = { account: string; debit: string; credit: string; description: string; name: string };
+type JournalLine = { account: string; debit: string; credit: string; description: string; name: string } & PartyFields;
 const emptyJournal = (): JournalLine => ({ account: "", debit: "", credit: "", description: "", name: "" });
 const JOURNAL_KEYS = ["account", "debit", "credit", "description", "name"];
 
@@ -378,6 +431,7 @@ export function JournalEntryForm() {
   const [error, setError] = useState("");
   const [recurring, setRecurring] = useState(false);
   const [importing, setImporting] = useState(false);
+  const dims = useTags();
   const filled = form.lines.filter((l) => !isBlankRow(l, JOURNAL_KEYS));
   const debits = filled.reduce((s, l) => s + num(l.debit), 0);
   const credits = filled.reduce((s, l) => s + num(l.credit), 0);
@@ -408,7 +462,13 @@ export function JournalEntryForm() {
       .test("balanced", "Debits and credits must be equal", () => balanced),
   });
 
-  async function save(mode: "draft" | "new" | "close" | "post" | "submit") {
+  const journalLines = () =>
+    filled.map((l) => {
+      const name = payees.lookup(l.name)?.name;
+      return { accountId: l.account, debit: Math.round(num(l.debit) * 100) / 100, credit: Math.round(num(l.credit) * 100) / 100, description: [l.description.trim(), name].filter(Boolean).join(" — ") || undefined, ...tagsOf(l), ...dims.body };
+    });
+
+  async function save(mode: "draft" | "new" | "close" | "post" | "submit", allowDuplicateNumber = false) {
     setError("");
     if (!(await v.validate(schema, form))) return;
     setBusy(true);
@@ -419,12 +479,10 @@ export function JournalEntryForm() {
           journalDate: form.date,
           referenceNumber: form.number.trim(),
           description: form.memo.trim() || `Journal entry ${form.number}`,
+          allowDuplicateNumber: allowDuplicateNumber || undefined,
           postImmediately: mode === "post" || undefined,
           submit: mode === "submit" || undefined,
-          lines: filled.map((l) => {
-            const name = payees.lookup(l.name)?.name;
-            return { accountId: l.account, debit: Math.round(num(l.debit) * 100) / 100, credit: Math.round(num(l.credit) * 100) / 100, description: [l.description.trim(), name].filter(Boolean).join(" — ") || undefined };
-          }),
+          lines: journalLines(),
         }),
       });
       takeNumber("journal", form.number, 1);
@@ -439,6 +497,11 @@ export function JournalEntryForm() {
       setForm(blank());
       setFiles([]);
     } catch (e) {
+      if (e instanceof ApiError && e.code === "DUPLICATE_NUMBER") {
+        setBusy(false);
+        if (await confirm({ title: "Use this number again?", body: `${e.message}. You can go back and change it.`, confirmLabel: "Save anyway" })) return save(mode, true);
+        return;
+      }
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -484,7 +547,7 @@ export function JournalEntryForm() {
       kind="journal"
       brand={false}
       onClose={() => navigate("/journals")}
-      actions={["copy", "feedback", "settings", "help", "close"]}
+      actions={["copy", "settings", "help", "close"]}
       onCopy={copyEntry}
       onSettings={() => navigate("/settings/advanced")}
       footer={
@@ -525,6 +588,7 @@ export function JournalEntryForm() {
           </TField>
         </div>
       </HeaderBand>
+      {dims.field ? <div className="txn-row">{dims.field}</div> : null}
       <LineGrid
         columns={[
           { key: "account", label: "ACCOUNT", kind: "select", options: accountOptions, width: "20%" },
@@ -532,6 +596,7 @@ export function JournalEntryForm() {
           { key: "credit", label: "CREDITS", kind: "money", align: "right", width: "13%", onSet: (r, val) => ({ ...r, credit: val, debit: num(val) > 0 ? "" : r.debit }) },
           { key: "description", label: "DESCRIPTION", width: "24%" },
           { key: "name", label: "NAME", kind: "select", options: payees.options, width: "20%" },
+          ...dims.columns<JournalLine>(true),
         ]}
         rows={form.lines}
         onChange={(rows) => (setForm((f) => ({ ...f, lines: rows })), v.clear("lines"))}
@@ -544,7 +609,7 @@ export function JournalEntryForm() {
             </td>
             <td className="right" style={{ color: balanced ? undefined : "#b42318" }}>{rwf(debits, currency)}</td>
             <td className="right" style={{ color: balanced ? undefined : "#b42318" }}>{rwf(credits, currency)}</td>
-            <td colSpan={4}>{!balanced ? <span className="field-error">Out of balance by {amount(Math.abs(debits - credits), 2)}</span> : null}</td>
+            <td colSpan={4 + dims.columns<JournalLine>().length}>{!balanced ? <span className="field-error">Out of balance by {amount(Math.abs(debits - credits), 2)}</span> : null}</td>
           </tr>
         }
       />
@@ -554,7 +619,7 @@ export function JournalEntryForm() {
           <AttachmentBox files={files} onChange={setFiles} showExisting={false} />
         </TField>
       </div>
-      {recurring ? <RecurringModal kind="journal" defaultName={`Journal ${form.number} recurring`} onClose={() => setRecurring(false)} /> : null}
+      {recurring ? <RecurringModal kind="journal" defaultName={`Journal ${form.number} recurring`} amount={debits || undefined} template={can("journal:post") ? { description: form.memo.trim() || `Journal entry ${form.number}`, lines: journalLines() } : undefined} onClose={() => setRecurring(false)} /> : null}
       {importing ? <JournalImportModal onClose={() => setImporting(false)} onRows={importRows} /> : null}
     </TxnPage>
   );
@@ -691,8 +756,7 @@ export function InventoryAdjustmentForm() {
       kind="inventory-adjustment"
       brand={false}
       onClose={() => navigate("/inventory")}
-      actions={["feedback", "help", "autofill", "close"]}
-      feedbackLabel="Give Feedback"
+      actions={["help", "autofill", "close"]}
       autofillOn={autofill}
       onAutofill={() => setAutofill((a) => !a)}
       left={
@@ -797,13 +861,13 @@ function InventoryAutofill({ onClose, onRows }: { onClose: () => void; onRows: (
   const { toast } = useFeedback();
   return (
     <AutofillPanel
-      title="Autofill this Inventory adjustment"
+      title="Fill in this inventory adjustment"
       photos={false}
       showSample={false}
-      formats="PDF, PNG, JPEG."
-      accept=".pdf,.png,.jpg,.jpeg,.csv"
+      formats="CSV."
+      accept=".csv"
       onClose={onClose}
-      onFiles={(fs) => toast(`${fs.length} document${fs.length > 1 ? "s" : ""} kept for reference — enter the counts from it`)}
+      onFiles={() => toast("Only CSV files can be used here. The file was not kept.", { error: true })}
       onRows={onRows}
     />
   );
@@ -883,7 +947,7 @@ export function PayDownCreditCardForm() {
       kind="credit-card-payment"
       brand={false}
       onClose={() => navigate("/banking")}
-      actions={["feedback", "help", "close"]}
+      actions={["help", "close"]}
       footer={
         <TxnFooter
           left={

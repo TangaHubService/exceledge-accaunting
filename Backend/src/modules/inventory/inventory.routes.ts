@@ -113,7 +113,7 @@ inventoryRouter.post("/opening-snapshot", requireCapability("inventory:manage"),
 const blankToNull = <T extends z.ZodTypeAny>(schema: T) => schema.optional().nullable().or(z.literal("").transform(() => null));
 const text = (max: number) => blankToNull(z.string().trim().max(max));
 const amount = blankToNull(z.number().min(0, "Amounts can't be negative").max(1e12));
-const itemType = z.enum(["SERVICE", "NON_INVENTORY", "INVENTORY"]);
+const itemType = z.enum(["SERVICE", "NON_INVENTORY", "INVENTORY", "BUNDLE"]);
 const itemFields = {
   name: z.string().trim().min(1, "Name is required").max(200),
   type: itemType.optional(),
@@ -131,8 +131,14 @@ const itemFields = {
   purchaseTaxCode: text(40),
   preferredSupplierId: text(40),
   reorderPoint: amount,
+  components: z.array(z.object({ itemId: z.string().min(1), quantity: z.number().positive("Enter how many of each item").max(1e6) })).max(50).optional(),
 };
-const itemBody = z.object(itemFields);
+const itemBody = z.object({
+  ...itemFields,
+  opening: z
+    .object({ quantity: z.number().positive("Enter the opening quantity"), unitCost: z.number().positive("Enter what each one cost"), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a yyyy-mm-dd date") })
+    .nullish(),
+});
 const itemPatch = z.object(itemFields).partial();
 const itemListFilter = z.object({
   q: z.string().trim().max(200).optional(),
@@ -188,6 +194,9 @@ inventoryRouter.post(
       expenseAccount: cell(200),
       purchaseTaxCode: cell(40),
       preferredSupplier: cell(200),
+      reorderPoint: money,
+      openingQuantity: money,
+      openingDate: cell(40),
     });
     const body = z.object({ dryRun: z.boolean().optional(), rows: z.array(row).min(1, "The file has no rows").max(2000, "Import at most 2,000 items at a time") }).parse(req.body);
     return items.importItems(req.companyId!, body.rows, { dryRun: body.dryRun }, actorOf(req), inTransaction);
@@ -210,6 +219,11 @@ inventoryRouter.post(
   "/item-receipts",
   requireCapability("inventory:manage"),
   handle((req) => stock.createItemReceipt(req.companyId!, stock.itemReceiptBody.parse(req.body), actorOf(req)), 201),
+);
+inventoryRouter.post(
+  "/item-receipts/:id/void",
+  requireCapability("inventory:manage"),
+  handle((req) => stock.voidItemReceipt(req.companyId!, req.params.id, z.object({ reason: z.string().trim().min(1, "Give a reason").max(300), date: day }).parse(req.body), actorOf(req))),
 );
 inventoryRouter.get("/adjustments", handle((req) => stock.listAdjustments(req.companyId!, { status: str(req.query.status) })));
 inventoryRouter.get("/adjustments/:id", handle((req) => stock.getAdjustment(req.companyId!, req.params.id)));

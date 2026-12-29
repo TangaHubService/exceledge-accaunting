@@ -5,7 +5,10 @@ import { env } from "../src/config/env";
 import { sentMail } from "../src/lib/mailer";
 import { prisma } from "../src/lib/prisma";
 import { lowStockAlert, runCollections } from "../src/modules/books/collections.service";
+import { pinToday } from "./clock";
 import { activateCompany, authHeaders, resetCompany } from "./helpers";
+
+pinToday("2026-12-28");
 
 const app = createApp();
 const orgId = 96931;

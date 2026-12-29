@@ -1,3 +1,4 @@
+import * as stock from "../inventory/own-stock.service";
 import {
   assertCreditAvailable,
   assertCustomerTransactable,
@@ -22,6 +23,7 @@ import {
   type JournalLineDraft,
 } from "@exceledge/accounting-domain";
 import type { ArPaymentMethod, CustomerType, Prisma } from "@prisma/client";
+import { locationOf } from "../../lib/dimensions";
 import { assertFunctionalDocument, assertPlausibleTax, defaultsFor, functionalCurrencyOf, fxAccounts, money, nextNumber, openingContraAccount, priceDocumentLines, realizedFxLines, resolveDocumentMoney, settlementDefaults } from "../../lib/documents";
 import { salesPrefs } from "../../lib/company-settings";
 import { releaseInvoiceCharges, syncInvoiceCharges } from "../workspace/time-billing.service";
@@ -91,6 +93,8 @@ async function postBalanced(
     sourceDocumentNumber?: string;
     lines: JournalLineDraft[];
     customerRef?: string;
+    /** Location of the whole document */
+    branchId?: string | null;
   },
   actor: Actor,
 ) {
@@ -103,6 +107,7 @@ async function postBalanced(
       referenceNumber: input.referenceNumber,
       currencyCode: input.currencyCode,
       exchangeRate: input.exchangeRate,
+      branchId: input.branchId ?? undefined,
       sourceModule: "AR",
       sourceDocumentType: input.sourceDocumentType,
       sourceDocumentId: input.sourceDocumentId,
@@ -292,7 +297,7 @@ export async function createCustomer(
         data: {
           companyId,
           customerId: customer.id,
-          invoiceNumber: await freeInvoiceNumber(companyId),
+          invoiceNumber: await freeInvoiceNumber(companyId, openingDate),
           invoiceDate: openingDate,
           dueDate: openingDate,
           currency: fx.currency,
@@ -470,6 +475,9 @@ async function loadActiveCustomer(companyId: string, customerId: string, options
   return customer!;
 }
 
+const stockLinesOf = (lines: Awaited<ReturnType<typeof priceDocumentLines>>["lines"]) =>
+  lines.map((l) => ({ line: l.lineNumber, itemId: l.itemId, quantity: l.quantity, costCentre: l.costCentre, project: l.project }));
+
 function invoiceLineRows(lines: Awaited<ReturnType<typeof priceDocumentLines>>["lines"]) {
   return lines.map((l) => ({
     lineNumber: l.lineNumber,
@@ -482,6 +490,8 @@ function invoiceLineRows(lines: Awaited<ReturnType<typeof priceDocumentLines>>["
     taxRate: l.taxRate,
     tax: l.tax,
     accountId: l.accountId,
+    costCentre: l.costCentre ?? null,
+    project: l.project ?? null,
     itemId: l.itemId ?? null,
   }));
 }
@@ -490,9 +500,9 @@ function invoiceLineRows(lines: Awaited<ReturnType<typeof priceDocumentLines>>["
  * The next invoice number nobody has used. A number typed by hand can match one the sequence would give later,
  * so a taken number is skipped rather than failing the invoice.
  */
-async function freeInvoiceNumber(companyId: string) {
+async function freeInvoiceNumber(companyId: string, date: Date) {
   for (let i = 0; i < 100; i++) {
-    const n = await nextNumber(companyId, "AR_INVOICE", "INV");
+    const n = await nextNumber(companyId, "AR_INVOICE", "INV", { date });
     if (!(await prisma.arInvoice.findFirst({ where: { companyId, invoiceNumber: n }, select: { id: true } }))) return n;
   }
   throw new Error("Couldn't find a free invoice number; check the invoice numbering in settings");
@@ -508,7 +518,10 @@ async function checkOwnInvoiceNumber(companyId: string, value: string | undefine
   return n;
 }
 
-export async function createInvoice(
+/** The invoice, its journal, the goods leaving stock and their cost are saved together. */
+export const createInvoice = (...args: Parameters<typeof createInvoiceOnce>) => inTransaction(() => createInvoiceOnce(...args));
+
+async function createInvoiceOnce(
   companyId: string,
   input: {
     customerId: string;
@@ -522,6 +535,8 @@ export async function createInvoice(
     exchangeRate?: number;
     /** Line items; when given, the totals come from the lines and their tax codes. */
     lines?: InvoiceLineInput[];
+    /** Location (branch) of the whole invoice */
+    branchId?: string | null;
     /** The user's own number; only when Sales settings allow custom transaction numbers. */
     invoiceNumber?: string;
   } & InvoiceExtras,
@@ -529,6 +544,7 @@ export async function createInvoice(
 ) {
   const customer = await loadActiveCustomer(companyId, input.customerId);
   const invoiceDate = new Date(input.invoiceDate);
+  const branchId = await locationOf(companyId, input.branchId);
   const prefs = await salesPrefs(companyId);
   const ownNumber = await checkOwnInvoiceNumber(companyId, input.invoiceNumber, prefs.manualNumbers);
   const extras = invoiceExtras(input, prefs, invoiceDate);
@@ -578,7 +594,7 @@ export async function createInvoice(
   const due = input.dueDate
     ? new Date(input.dueDate)
     : new Date(invoiceDate.getTime() + customer.creditPeriodDays * 86_400_000);
-  const invoiceNumber = ownNumber ?? (await freeInvoiceNumber(companyId));
+  const invoiceNumber = ownNumber ?? (await freeInvoiceNumber(companyId, invoiceDate));
   const draft = await prisma.arInvoice.create({
     data: {
       companyId,
@@ -593,6 +609,7 @@ export async function createInvoice(
       discount,
       gross,
       description: input.description,
+      branchId,
       sourceModule: "AR",
       sourceDocumentType: "ArInvoice",
       createdByErpUserId: actor.erpUserId,
@@ -624,6 +641,7 @@ export async function createInvoice(
       sourceDocumentId: draft.id,
       sourceDocumentNumber: invoiceNumber,
       customerRef: customer.id,
+      branchId,
       lines,
     },
     actor,
@@ -655,6 +673,7 @@ export async function createInvoice(
     afterJson: { invoiceNumber, gross },
     ...actor.meta,
   });
+  if (priced) await stock.recordSale(companyId, { type: "ArInvoice", id: draft.id, number: invoiceNumber, date: invoiceDate, description: "", branchId }, stockLinesOf(priced.lines), actor);
   for (const d of deferred) {
     const income = incomeOf(d.line);
     if (!income) throw new Error("Sales revenue account is not configured");
@@ -745,6 +764,8 @@ export async function createReceipt(
     reference?: string;
     description?: string;
     allocations?: Array<{ invoiceId: string; amount: number }>;
+    /** Keep the money in undeposited funds until a bank deposit takes it in. */
+    holdForDeposit?: boolean;
     allowOverpayment?: boolean;
     financialAccountId?: string;
   },
@@ -777,7 +798,9 @@ export async function createReceipt(
       return { amount: row.amount, outstanding: invoiceOutstanding(invoice) };
     }),
   });
-  const defaults = await settlementDefaults(companyId, input.financialAccountId);
+  if (input.holdForDeposit && input.financialAccountId) throw new Error("Choose either an account or Undeposited funds, not both");
+  if (input.holdForDeposit && fx.currency !== fx.functional) throw new Error(`Undeposited funds holds ${fx.functional}; choose the ${fx.currency} account the money went into`);
+  const defaults = await settlementDefaults(companyId, input.financialAccountId, input.holdForDeposit);
   const method = input.method ?? "CASH";
   const ratesMatch = invoices.every((inv) => Math.abs(Number(inv.exchangeRate) - fx.rate) < 1e-10);
   let lines: JournalLineDraft[];
@@ -806,7 +829,7 @@ export async function createReceipt(
     journalCurrency = fx.functional;
     journalRate = 1;
   }
-  const receiptNumber = await nextNumber(companyId, "AR_RECEIPT", "RCT");
+  const receiptNumber = await nextNumber(companyId, "AR_RECEIPT", "RCT", { date: receiptDate });
   const receipt = await prisma.arReceipt.create({
     data: {
       companyId,
@@ -821,6 +844,7 @@ export async function createReceipt(
       reference: input.reference,
       description: input.description,
       financialAccountId: input.financialAccountId,
+      heldForDeposit: Boolean(input.holdForDeposit),
       createdByErpUserId: actor.erpUserId,
     },
   });
@@ -884,9 +908,13 @@ async function reverseReceiptOnce(companyId: string, receiptId: string, actor: A
     where: { id: receiptId, companyId },
     include: { allocations: true, customer: true },
   });
+  if (receipt.depositTransactionId) {
+    const deposit = await prisma.bankTransaction.findFirst({ where: { id: receipt.depositTransactionId, companyId }, select: { number: true } });
+    throw new Error(`Payment ${receipt.receiptNumber} was banked in deposit ${deposit?.number ?? ""}; reverse that deposit first`);
+  }
   const held = money(receipt.unallocated) + receipt.allocations.reduce((t, x) => t + money(x.amount), 0);
   if (money(receipt.amount) - held > 0.005) throw new Error(`Part of payment ${receipt.receiptNumber} was refunded; reverse the refund first`);
-  const defaults = await settlementDefaults(companyId, receipt.financialAccountId);
+  const defaults = await settlementDefaults(companyId, receipt.financialAccountId, receipt.heldForDeposit);
   const original = buildReceiptReversalSource(
     defaults,
     money(receipt.amount),
@@ -961,7 +989,10 @@ async function reverseReceiptOnce(companyId: string, receiptId: string, actor: A
   return { receiptId: receipt.id, journalId: posted.id, status: "REVERSED" as const };
 }
 
-export async function createCreditNote(
+/** The credit, its journal and any goods coming back are saved together. */
+export const createCreditNote = (...args: Parameters<typeof createCreditNoteOnce>) => inTransaction(() => createCreditNoteOnce(...args));
+
+async function createCreditNoteOnce(
   companyId: string,
   input: {
     customerId: string;
@@ -975,6 +1006,9 @@ export async function createCreditNote(
     currency?: string;
     exchangeRate?: number;
     lines?: DocumentLineInput[];
+    branchId?: string | null;
+    /** Put stock items on the lines back in stock; on unless the goods are not coming back. */
+    returnItems?: boolean;
   },
   actor: Actor = {},
 ) {
@@ -1006,6 +1040,8 @@ export async function createCreditNote(
     rate: invoice ? Number(invoice.exchangeRate) : input.exchangeRate,
   });
   if (invoice && invoice.currency.toUpperCase() !== fx.currency) throw new Error(`Invoice ${invoice.invoiceNumber} is in ${invoice.currency}; the credit note is in ${fx.currency}`);
+  // A credit on an invoice belongs to the invoice's location unless another is chosen.
+  const branchId = (await locationOf(companyId, input.branchId)) ?? invoice?.branchId ?? undefined;
   const defaults = await defaultsFor(companyId);
   const returnsId = defaults.salesReturnsId || defaults.salesRevenueId;
   // Same lines as the sale, turned round, with the revenue side on sales returns.
@@ -1014,7 +1050,7 @@ export async function createCreditNote(
         buildLinedInvoiceJournal(defaults, { lines: priced.lines.map((l) => ({ ...l, accountId: null })), arAccountId: customer.arAccountId, salesAccountId: returnsId }),
       )
     : buildArCreditNoteLines(defaults, { net, tax, arAccountId: customer.arAccountId });
-  const creditNoteNumber = await nextNumber(companyId, "AR_CREDIT_NOTE", "CN");
+  const creditNoteNumber = await nextNumber(companyId, "AR_CREDIT_NOTE", "CN", { date: noteDate });
   const note = await prisma.arCreditNote.create({
     data: {
       companyId,
@@ -1030,6 +1066,7 @@ export async function createCreditNote(
       gross,
       unapplied: invoice ? 0 : gross,
       description: input.description,
+      branchId,
       createdByErpUserId: actor.erpUserId,
     },
   });
@@ -1045,6 +1082,7 @@ export async function createCreditNote(
       sourceDocumentId: note.id,
       sourceDocumentNumber: creditNoteNumber,
       customerRef: customer.id,
+      branchId,
       lines,
     },
     actor,
@@ -1074,6 +1112,9 @@ export async function createCreditNote(
     afterJson: { creditNoteNumber, net, tax, gross },
     ...actor.meta,
   });
+  if (priced && input.returnItems !== false) {
+    await stock.recordCustomerReturn(companyId, { type: "ArCreditNote", id: note.id, number: creditNoteNumber, date: noteDate, description: "", branchId }, { customerId: customer.id, invoice, lines: stockLinesOf(priced.lines) }, actor);
+  }
   return prisma.arCreditNote.findUniqueOrThrow({ where: { id: note.id } });
 }
 
@@ -1115,7 +1156,7 @@ export async function createDebitNote(
   const due = input.dueDate
     ? new Date(input.dueDate)
     : new Date(noteDate.getTime() + customer.creditPeriodDays * 86_400_000);
-  const debitNoteNumber = await nextNumber(companyId, "AR_DEBIT_NOTE", "DN");
+  const debitNoteNumber = await nextNumber(companyId, "AR_DEBIT_NOTE", "DN", { date: noteDate });
   const note = await prisma.arDebitNote.create({
     data: {
       companyId,
@@ -1185,7 +1226,7 @@ export async function createDeposit(
   const amount = roundMoney(input.amount);
   const defaults = await defaultsFor(companyId);
   const lines = buildCustomerDepositLines(defaults, amount, input.method ?? "CASH");
-  const depositNumber = await nextNumber(companyId, "AR_DEPOSIT", "DEP");
+  const depositNumber = await nextNumber(companyId, "AR_DEPOSIT", "DEP", { date: depositDate });
   const deposit = await prisma.arDeposit.create({
     data: {
       companyId,
@@ -1454,6 +1495,8 @@ export async function listInvoices(
       description: invoice.description,
       tags: invoice.tags,
       deliveryStatus: invoice.deliveryStatus,
+      firstViewedAt: invoice.firstViewedAt,
+      lastViewedAt: invoice.lastViewedAt,
     }))
     .filter((row) =>
       filter.status === "OPEN"
@@ -1540,7 +1583,7 @@ export async function ageingReport(companyId: string, asOf?: Date | string) {
     asOf: r.asOf,
     buckets: r.buckets,
     total: r.total,
-    lines: r.lines.map((l) => ({ customerId: l.partyId, customerCode: l.partyCode, customerName: l.partyName, invoiceNumber: l.number, dueDate: l.dueDate, outstanding: l.outstanding, bucket: l.bucket, currency: l.currency, outstandingForeign: l.outstandingForeign, kind: l.kind })),
+    lines: r.lines.map((l) => ({ invoiceId: l.documentId, customerId: l.partyId, customerCode: l.partyCode, customerName: l.partyName, invoiceNumber: l.number, dueDate: l.dueDate, outstanding: l.outstanding, bucket: l.bucket, currency: l.currency, outstandingForeign: l.outstandingForeign, kind: l.kind })),
   };
 }
 
@@ -1741,7 +1784,7 @@ export async function syncCustomerPaymentToSubledger(eventId: string) {
   const main = splits.reduce((a, b) => (b.amount > a.amount ? b : a), splits[0]);
   const invoice = await invoiceForSale(event.companyId, payload.metadata?.saleId, "Customer payment");
   const applied = roundMoney(Math.min(amount, invoiceOutstanding(invoice)));
-  const receiptNumber = await nextNumber(event.companyId, "AR_RECEIPT", "RCT");
+  const receiptNumber = await nextNumber(event.companyId, "AR_RECEIPT", "RCT", { date: event.occurredAt });
 
   return prisma.$transaction(async (tx) => {
     const receipt = await tx.arReceipt.create({
@@ -1802,7 +1845,7 @@ export async function syncSaleRefundToSubledger(eventId: string) {
   const paidReversed = roundMoney(Math.min(paidBack, money(invoice.amountPaid)));
   const reducesOutstanding = roundMoney(Math.min(onAccount, invoiceOutstanding(invoice)));
   const applied = roundMoney(paidReversed + reducesOutstanding);
-  const creditNoteNumber = await nextNumber(event.companyId, "AR_CREDIT_NOTE", "CN");
+  const creditNoteNumber = await nextNumber(event.companyId, "AR_CREDIT_NOTE", "CN", { date: event.occurredAt });
   const reason = typeof payload.metadata?.reason === "string" && payload.metadata.reason.trim() ? payload.metadata.reason.trim() : "Excel Edge refund";
 
   return prisma.$transaction(async (tx) => {
@@ -2049,7 +2092,7 @@ async function actionDate(companyId: string, requested: Date | string | undefine
 export async function editInvoice(
   companyId: string,
   invoiceId: string,
-  input: { invoiceDate: Date | string; dueDate?: Date | string; description?: string; lines: Array<DocumentLineInput & { timeActivityId?: string | null; billableLineId?: string | null }>; updatedAt?: string },
+  input: { invoiceDate: Date | string; dueDate?: Date | string; description?: string; branchId?: string | null; lines: Array<DocumentLineInput & { timeActivityId?: string | null; billableLineId?: string | null }>; updatedAt?: string },
   actor: Actor = {},
 ) {
   // Locks the row, so a payment or void at the same moment waits and then sees the corrected invoice.
@@ -2075,6 +2118,8 @@ export async function editInvoice(
     date: invoiceDate,
     rate: invoiceDate.getTime() === before.invoiceDate.getTime() ? Number(before.exchangeRate) : undefined,
   });
+  // Left out, the location stays; sent empty, it is cleared.
+  const branchId = input.branchId === undefined ? before.branchId : ((await locationOf(companyId, input.branchId)) ?? null);
   const priced = await priceDocumentLines(companyId, customer.taxExempt ? input.lines.map((l) => ({ ...l, taxCode: null })) : input.lines, invoiceDate, "sales");
   const gross = priced.gross;
   assertCreditAvailable({
@@ -2102,6 +2147,7 @@ export async function editInvoice(
       sourceDocumentId: before.id,
       sourceDocumentNumber: before.invoiceNumber,
       customerRef: before.customerId,
+      branchId,
       lines: buildLinedInvoiceJournal(await defaultsFor(companyId), { lines: priced.lines, arAccountId: customer.arAccountId, salesAccountId: customer.defaultSalesAccountId }),
     },
     actor,
@@ -2110,11 +2156,17 @@ export async function editInvoice(
     await tx.arInvoiceLine.deleteMany({ where: { invoiceId: before.id } });
     await tx.arInvoice.update({
       where: { id: before.id },
-      data: { invoiceDate, dueDate: due, exchangeRate: fx.rate, net: priced.net, tax: priced.tax, discount: 0, gross, description: input.description ?? null, journalId: posted.id, lines: { create: invoiceLineRows(priced.lines).map((row, i) => ({ ...row, timeActivityId: input.lines[i]?.timeActivityId ?? null, billableLineId: input.lines[i]?.billableLineId ?? null })) } },
+      data: { invoiceDate, dueDate: due, exchangeRate: fx.rate, net: priced.net, tax: priced.tax, discount: 0, gross, description: input.description ?? null, branchId, journalId: posted.id, lines: { create: invoiceLineRows(priced.lines).map((row, i) => ({ ...row, timeActivityId: input.lines[i]?.timeActivityId ?? null, billableLineId: input.lines[i]?.billableLineId ?? null })) } },
     });
     await appendLedger(tx, { companyId, customerId: before.customerId, entryDate: before.invoiceDate, docType: "INVOICE_EDIT", docId: before.id, docNumber: before.invoiceNumber, description: "Invoice corrected", debit: 0, credit: money(before.gross) });
     await appendLedger(tx, { companyId, customerId: before.customerId, entryDate: invoiceDate, docType: "INVOICE", docId: before.id, docNumber: before.invoiceNumber, description: input.description || "Sales invoice", debit: gross, credit: 0 });
   });
+  const stockDoc = { type: "ArInvoice", id: before.id, number: before.invoiceNumber, date: invoiceDate, description: "", branchId };
+  const sameHeader = invoiceDate.getTime() === before.invoiceDate.getTime() && (branchId ?? null) === (before.branchId ?? null);
+  if (!(await stock.saleStockUnchanged(companyId, stockDoc, stockLinesOf(priced.lines), sameHeader))) {
+    await stock.undoSale(companyId, stockDoc, { ...stockDoc, type: "ArInvoiceEdit", date: before.invoiceDate, branchId: before.branchId, description: `Correct goods sold on ${before.invoiceNumber}` }, actor);
+    await stock.recordSale(companyId, stockDoc, stockLinesOf(priced.lines), actor);
+  }
   // Time and costs taken off the corrected invoice can be billed again; ones added are claimed.
   await syncInvoiceCharges(companyId, before.customerId, before.id, input.lines);
   await writeAudit({
@@ -2204,6 +2256,12 @@ export async function voidInvoice(companyId: string, invoiceId: string, reason: 
       credit: money(invoice.gross),
     });
   });
+  await stock.undoSale(
+    companyId,
+    { type: "ArInvoice", id: invoice.id },
+    { type: "ArInvoiceVoid", id: invoice.id, number: invoice.invoiceNumber, date: voidDate, description: `Goods back from void invoice ${invoice.invoiceNumber}`, branchId: invoice.branchId },
+    actor,
+  );
   await undoInvoiceSchedules(companyId, invoice.id, invoice.invoiceNumber, voidDate, actor);
   // Time and costs this invoice charged on can be charged again.
   await releaseInvoiceCharges(companyId, invoice.id);
@@ -2425,6 +2483,8 @@ export async function unapplyFromInvoice(companyId: string, kind: ApplicationKin
 type RefundSource = { source: "CREDIT_NOTE" | "PAYMENT"; sourceId: string; number: string; amount: number };
 
 export type RefundInput = {
+  /** With lines: put stock items back in stock. */
+  returnItems?: boolean;
   customerId: string;
   refundDate: Date | string;
   financialAccountId: string;
@@ -2436,6 +2496,7 @@ export type RefundInput = {
   /** Goods or services being refunded: a credit note reverses the sale and its VAT, then is paid out at once. */
   lines?: DocumentLineInput[];
   reason?: string;
+  branchId?: string | null;
 };
 
 /**
@@ -2453,7 +2514,7 @@ export async function createRefund(companyId: string, input: RefundInput, actor:
 
   let requested = input.sources ?? [];
   if (input.lines?.length) {
-    const note = await createCreditNote(companyId, { customerId: customer.id, noteDate: refundDate, reason: input.reason || input.description || "Refund", description: input.description, lines: input.lines }, actor);
+    const note = await createCreditNote(companyId, { customerId: customer.id, noteDate: refundDate, reason: input.reason || input.description || "Refund", description: input.description, lines: input.lines, branchId: input.branchId, returnItems: input.returnItems }, actor);
     requested = [{ source: "CREDIT_NOTE", sourceId: note.id, amount: money(note.gross) }];
   }
   const sources: RefundSource[] = [];
@@ -2481,7 +2542,7 @@ export async function createRefund(companyId: string, input: RefundInput, actor:
   }
   const ar = customer.arAccountId || (await defaultsFor(companyId)).accountsReceivableId;
   if (!ar) throw new Error("Receivables account is not configured");
-  const refundNumber = await nextNumber(companyId, "AR_REFUND", "RFD");
+  const refundNumber = await nextNumber(companyId, "AR_REFUND", "RFD", { date: refundDate });
   const description = input.description?.trim() || `Refund to ${customer.name}`;
   const refund = await prisma.arRefund.create({
     data: { companyId, customerId: customer.id, refundNumber, refundDate, amount, financialAccountId: account.id, reference: input.reference, description, sources, createdByErpUserId: actor.erpUserId },
@@ -2590,7 +2651,7 @@ export async function writeOffInvoice(companyId: string, invoiceId: string, inpu
   const badDebt =
     (await prisma.account.findFirst({ where: { companyId, isActive: true, type: "EXPENSE", OR: [{ code: "6200" }, { name: { contains: "bad debt", mode: "insensitive" } }] }, orderBy: { code: "asc" } }))?.id;
   if (!ar || !badDebt) throw new Error("Set up a bad debt expense account first");
-  const creditNoteNumber = await nextNumber(companyId, "AR_WRITE_OFF", "WO");
+  const creditNoteNumber = await nextNumber(companyId, "AR_WRITE_OFF", "WO", { date: date });
   const note = await prisma.arCreditNote.create({
     data: {
       companyId, customerId: invoice.customerId, invoiceId: invoice.id, kind: "WRITE_OFF", creditNoteNumber, noteDate: date, reason: input.reason,
@@ -2646,6 +2707,17 @@ export async function reverseWriteOff(companyId: string, writeOffId: string, inp
   return { id: note.id, journalId: posted.id, status: "REVERSED" as const };
 }
 
+/** One refund with the credit it paid back. */
+export async function getRefund(companyId: string, id: string) {
+  const refund = await prisma.arRefund.findFirst({ where: { id, companyId } });
+  if (!refund) throw new Error("Refund does not exist");
+  const [customer, account] = await Promise.all([
+    prisma.customer.findFirst({ where: { id: refund.customerId, companyId }, select: { name: true } }),
+    prisma.financialAccount.findFirst({ where: { id: refund.financialAccountId, companyId }, select: { name: true } }),
+  ]);
+  return { ...refund, amount: Number(refund.amount), customerName: customer?.name ?? "", accountName: account?.name ?? "" };
+}
+
 /* ── Sales receipts ─────────────────────────────────────────────────────── */
 
 /** A sale paid on the spot: the invoice and its receipt post together or not at all. */
@@ -2657,17 +2729,20 @@ export async function createSalesReceipt(
     lines: DocumentLineInput[];
     method?: NonNullable<Parameters<typeof createReceipt>[1]["method"]>;
     financialAccountId?: string;
+    holdForDeposit?: boolean;
     reference?: string;
     description?: string;
+    branchId?: string | null;
   },
   actor: Actor = {},
 ) {
   // Paid at once, so it uses no credit.
-  const invoice = await createInvoice(companyId, { customerId: input.customerId, invoiceDate: input.date, dueDate: input.date, lines: input.lines, description: input.description }, { ...actor, allowCreditOverride: true });
+  const invoice = await createInvoice(companyId, { customerId: input.customerId, invoiceDate: input.date, dueDate: input.date, lines: input.lines, description: input.description, branchId: input.branchId }, { ...actor, allowCreditOverride: true });
+  await prisma.arInvoice.update({ where: { id: invoice.id }, data: { isSalesReceipt: true } });
   const amount = money(invoice.gross);
   const receipt = await createReceipt(
     companyId,
-    { customerId: input.customerId, receiptDate: input.date, method: input.method, amount, currency: invoice.currency, exchangeRate: Number(invoice.exchangeRate), reference: input.reference, financialAccountId: input.financialAccountId, allocations: [{ invoiceId: invoice.id, amount }] },
+    { customerId: input.customerId, receiptDate: input.date, method: input.method, amount, currency: invoice.currency, exchangeRate: Number(invoice.exchangeRate), reference: input.reference, financialAccountId: input.financialAccountId, holdForDeposit: input.holdForDeposit, allocations: [{ invoiceId: invoice.id, amount }] },
     actor,
   );
   return { invoice: await prisma.arInvoice.findUniqueOrThrow({ where: { id: invoice.id } }), receipt };

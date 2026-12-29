@@ -1,198 +1,78 @@
-import {
-  BarChart3,
-  Building2,
-  FileText,
-  MessageCircle,
-  Search,
-  Send,
-  X,
-  Zap,
-} from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { HELP_SUGGESTIONS } from "../../lib/ribbon-dummy";
-import { navigate } from "../../lib/router";
+import { useEffect, useMemo, useState } from "react";
+import { useT } from "../../lib/i18n";
+import { type MenuOptions, menuPages } from "../../lib/menu";
+import { Link } from "../../lib/router";
 import { useSession } from "../../lib/session";
+import { Drawer } from "../ui";
 
-const SW = 1.5;
+const JOBS = [
+  { label: "Bill a customer", to: "/sales/invoice/new", needs: "ar:manage" },
+  { label: "Record money a customer paid", to: "/sales/receive-payment/new", needs: "ar:manage" },
+  { label: "Record something you spent", to: "/expenses/list?new=1", needs: "expense:manage" },
+  { label: "Enter and pay a supplier's bill", to: "/bills", needs: "ap:manage" },
+  { label: "Check the bank against your books", to: "/banking/reconciliation", needs: "bank:view" },
+  { label: "See whether you made a profit", to: "/reports/statements", needs: "report:view" },
+] as const;
 
-type Tab = "assistant" | "search";
-
-type Props = { open: boolean; onClose: () => void };
-
-function firstName(email: string | undefined) {
-  const local = (email ?? "").split("@")[0] || "there";
-  const part = local.split(/[._-]+/).filter(Boolean)[0] ?? local;
-  return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
-}
-
-function initials(email: string | undefined) {
-  const local = (email ?? "").split("@")[0];
-  const parts = local.split(/[._-]+/).filter(Boolean);
-  return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase() || "?";
-}
-
-const SUGGEST_ICONS = {
-  file: FileText,
-  bank: Building2,
-  zap: Zap,
-  chart: BarChart3,
-} as const;
-
-export function HelpDrawer({ open, onClose }: Props) {
-  const { email } = useSession();
-  const [tab, setTab] = useState<Tab>("assistant");
-  const [question, setQuestion] = useState("");
-  const [searchQ, setSearchQ] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
-  const name = useMemo(() => firstName(email), [email]);
-
+/** Finds a page by name and lists the keys that work. It gives no answers it can't back up. */
+export function HelpDrawer({ open, onClose, options }: { open: boolean; onClose: () => void; options: MenuOptions }) {
+  const t = useT();
+  const { can } = useSession();
+  const [q, setQ] = useState("");
   useEffect(() => {
-    if (!open) return;
-    setTab("assistant");
-    setQuestion("");
-    setSearchQ("");
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
+    if (open) setQ("");
+  }, [open]);
+  const pages = useMemo(() => menuPages(can, options), [can, options]);
   if (!open) return null;
+  const text = q.trim().toLowerCase();
+  const found = text ? pages.filter((p) => [p.label, t(p.label), p.group].some((x) => x.toLowerCase().includes(text))).slice(0, 12) : [];
+  const jobs = JOBS.filter((j) => can(j.needs));
+  const cmd = /Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘ K" : "Ctrl K";
 
-  function ask(text: string) {
-    if (text.toLowerCase().includes("workflow")) {
-      onClose();
-      navigate("/workflows");
-      return;
-    }
-    if (text.toLowerCase().includes("report")) {
-      onClose();
-      navigate("/reports/statements");
-      return;
-    }
-    if (text.toLowerCase().includes("invoice")) {
-      onClose();
-      navigate("/invoices");
-      return;
-    }
-    if (text.toLowerCase().includes("reconcile") || text.toLowerCase().includes("bank")) {
-      onClose();
-      navigate("/banking/reconciliation");
-      return;
-    }
-    setQuestion(text);
-  }
-
-  return createPortal(
-    <div className="ee-ribbon-drawer-root" role="presentation">
-      <button type="button" className="ee-ribbon-drawer-scrim" aria-label="Close help" onClick={onClose} />
-      <aside className="ee-ribbon-drawer ee-help-drawer" role="dialog" aria-modal="true" aria-labelledby="ee-help-title">
-        <header className="ee-help-head">
-          <div>
-            <h2 id="ee-help-title">Excel Edge Help</h2>
-            <p>Guidance for your daily work.</p>
-          </div>
-          <button type="button" className="ee-help-close" onClick={onClose} aria-label="Close">
-            <X size={18} strokeWidth={SW} />
-          </button>
-        </header>
-
-        <div className="ee-help-tabs" role="tablist" aria-label="Help sections">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "assistant"}
-            className={`ee-help-tab ${tab === "assistant" ? "active" : ""}`}
-            onClick={() => setTab("assistant")}
-          >
-            <MessageCircle size={15} strokeWidth={SW} />
-            Assistant
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "search"}
-            className={`ee-help-tab ${tab === "search" ? "active" : ""}`}
-            onClick={() => setTab("search")}
-          >
-            <Search size={15} strokeWidth={SW} />
-            Search
-          </button>
-        </div>
-
-        <div className="ee-help-body">
-          {tab === "assistant" ? (
-            <>
-              <div className="ee-help-greeting">
-                <span className="ee-help-avatar" aria-hidden="true">
-                  {initials(email)}
-                </span>
-                <div className="ee-help-bubble">Hello {name}! How can I help you today?</div>
-              </div>
-
-              <div className="ee-help-suggest-label">Try a question</div>
-              <ul className="ee-help-suggest">
-                {HELP_SUGGESTIONS.map((s) => {
-                  const Icon = SUGGEST_ICONS[s.icon];
-                  return (
-                    <li key={s.id}>
-                      <button type="button" className="ee-help-suggest-btn" onClick={() => ask(s.label)}>
-                        <Icon size={15} strokeWidth={SW} />
-                        <span>{s.label}</span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-
-              <button type="button" className="ee-help-contact">
-                Contact support →
-              </button>
-            </>
+  return (
+    <Drawer title={t("Help")} onClose={onClose}>
+      <div className="help">
+        <label className="help-find">
+          <span>{t("Find a page")}</span>
+          <input className="input" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("Type what you want to do, for example “bills”")} />
+        </label>
+        {text &&
+          (found.length ? (
+            <ul className="help-list">
+              {found.map((p) => (
+                <li key={p.to + p.label}>
+                  <Link to={p.to} onClick={onClose}>
+                    <span>{t(p.label)}</span>
+                    <small>{p.group.split(" · ").map((x) => t(x)).join(" · ")}</small>
+                  </Link>
+                </li>
+              ))}
+            </ul>
           ) : (
-            <label className="ee-help-search">
-              <Search size={16} strokeWidth={SW} aria-hidden="true" />
-              <input
-                type="search"
-                placeholder="Search help articles..."
-                value={searchQ}
-                onChange={(e) => setSearchQ(e.target.value)}
-                aria-label="Search help"
-              />
-            </label>
-          )}
-        </div>
-
-        <footer className="ee-help-foot">
-          <div className="ee-help-input-row">
-            <input
-              ref={inputRef}
-              type="text"
-              className="ee-help-input"
-              placeholder="Type your question..."
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && question.trim()) ask(question.trim());
-              }}
-              aria-label="Ask a question"
-            />
-            <button
-              type="button"
-              className="ee-help-send"
-              aria-label="Send"
-              disabled={!question.trim()}
-              onClick={() => question.trim() && ask(question.trim())}
-            >
-              <Send size={16} strokeWidth={SW} />
-            </button>
-          </div>
-          <p className="ee-help-foot-note">Product help and guidance.</p>
-        </footer>
-      </aside>
-    </div>,
-    document.body,
+            <p className="muted small">{t("Nothing matches")}</p>
+          ))}
+        {jobs.length > 0 && (
+          <>
+            <h3>{t("Common jobs")}</h3>
+            <ul className="help-list">
+              {jobs.map((j) => (
+                <li key={j.to}>
+                  <Link to={j.to} onClick={onClose}>
+                    <span>{t(j.label)}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        <h3>{t("Keyboard")}</h3>
+        <dl className="help-keys">
+          <div><dt>{cmd}</dt><dd>{t("Open search")}</dd></div>
+          <div><dt>Esc</dt><dd>{t("Close a panel or menu")}</dd></div>
+          <div><dt>Tab</dt><dd>{t("Move between fields")}</dd></div>
+          <div><dt>↑ ↓</dt><dd>{t("Move through the menu")}</dd></div>
+        </dl>
+      </div>
+    </Drawer>
   );
 }

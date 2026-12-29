@@ -1,5 +1,5 @@
 import type { Router } from "express";
-import { API_KEY_SCOPES } from "../../middleware/auth";
+import { API_KEY_SCOPES, API_KEY_WRITES } from "../../middleware/auth";
 import { WEBHOOK_EVENTS } from "./webhook.service";
 
 type Layer = { route?: { path: string | string[]; methods: Record<string, boolean>; stack: Array<{ handle: { capability?: string } }> } };
@@ -57,13 +57,53 @@ export function openApiDocument(mounts: Array<[string, Router]>, serverUrl = "/"
       },
     };
   }
+  for (const { method, path, scope, summary } of API_KEY_WRITES) {
+    const openPath = path.replace(/:(\w+)/g, "{$1}");
+    const error = (description: string) => ({ description, content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } });
+    paths[openPath] = {
+      ...(paths[openPath] as object | undefined),
+      [method.toLowerCase()]: {
+        tags: [path.split("/")[3]],
+        summary,
+        description: `Requires an API key with the \`${scope}\` scope.`,
+        security: [{ apiKeyHeader: [] }, { apiKeyAuthorization: [] }],
+        parameters: [
+          ...[...path.matchAll(/:(\w+)/g)].map((m) => ({ name: m[1], in: "path", required: true, schema: { type: "string" } })),
+          ...(method === "POST" ? [{ name: "Idempotency-Key", in: "header", required: true, description: "8 to 100 letters, digits, dots, dashes or underscores. Send the same one again to repeat a request safely", schema: { type: "string" } }] : []),
+        ],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object" } } } },
+        responses: {
+          [method === "POST" ? "201" : "200"]: { description: "Saved", content: { "application/json": { schema: { $ref: "#/components/schemas/Success" } } } },
+          "400": error("Something in the request isn't right; the message says what"),
+          "401": error("Missing, invalid, revoked or expired key"),
+          "403": error("The key lacks the scope"),
+          "422": error("The Idempotency-Key was already used for a different request"),
+          "429": error("Over the key's rate limit"),
+        },
+      },
+    };
+  }
+  paths["/api/v1/platform/changes"] = {
+    get: {
+      tags: ["platform"],
+      summary: "Records created or changed since a point, oldest first",
+      description: "Start with `since`, then pass each answer's `nextCursor` as `cursor`. Changes appear about a minute after they happen, so none is skipped. A key hears only of records its scopes can read. Sales that arrive from the ERP are not listed.",
+      security: [{ apiKeyHeader: [] }, { apiKeyAuthorization: [] }],
+      parameters: [
+        { name: "since", in: "query", required: false, schema: { type: "string", format: "date-time" } },
+        { name: "cursor", in: "query", required: false, schema: { type: "string" } },
+        { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 500, default: 100 } },
+      ],
+      responses: { "200": { description: "OK", content: { "application/json": { schema: { $ref: "#/components/schemas/Success" } } } } },
+    },
+  };
   return {
     openapi: "3.1.0",
     info: {
       title: "Exceledge Accounting API",
       version: "1.0.0",
       description:
-        "Read-only access to a company's books with an API key. Keys are issued on the Platform page; each has scopes and a per-minute rate limit. " +
+        "Read a company's books and record documents in them with an API key. Keys are issued on the Platform page; each has scopes and a per-minute rate limit. " +
         "Send the key as `X-API-Key: <key>` or `Authorization: ApiKey <key>`. Webhook deliveries are described under `webhooks`.",
     },
     servers: [{ url: serverUrl }],

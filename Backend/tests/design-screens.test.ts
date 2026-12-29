@@ -284,7 +284,11 @@ describe("Projects", () => {
     expect(link.status).toBe(200);
 
     const figures = await request(app).get(`/api/v1/projects/${id}/financials`).set(headers);
-    expect(figures.body.data).toMatchObject({ income: 2000, costs: 750, profit: 1250, budgetRemaining: 4250, budgetUsedPct: 15 });
+    expect(figures.body.data).toMatchObject({ income: 2000, costs: 750, profit: 1250, budgetRemaining: 4250, budgetUsedPct: 15, invoiced: 2000, openInvoices: 2000 });
+    // Part paid: only what is left counts as open.
+    await prisma.arInvoice.update({ where: { id: invoice.body.data.id }, data: { amountPaid: 500 } });
+    expect((await request(app).get("/api/v1/projects/figures").set(headers)).body.data.find((f: { projectId: string }) => f.projectId === id)).toMatchObject({ invoiced: 2000, openInvoices: 1500 });
+    await prisma.arInvoice.update({ where: { id: invoice.body.data.id }, data: { amountPaid: 0 } });
 
     const list = await request(app).get("/api/v1/workspace/transactions").query({ projectId: id }).set(headers);
     expect(list.body.data.rows.map((r: { kind: string }) => r.kind).sort()).toEqual(["bill", "invoice"]);

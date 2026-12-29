@@ -157,13 +157,24 @@ export async function priceDocumentLines(companyId: string, lines: DocumentLineI
  * Default accounts with every settlement account pointed at the chosen financial account's GL
  * account, so receipts and payments land in that bank, cash or mobile money account.
  */
-export async function settlementDefaults(companyId: string, financialAccountId?: string | null): Promise<DefaultAccountMap> {
+export async function settlementDefaults(companyId: string, financialAccountId?: string | null, held = false): Promise<DefaultAccountMap> {
   const defaults = await defaultsFor(companyId);
+  if (held) {
+    const id = await undepositedFundsAccount(companyId);
+    return { ...defaults, defaultBankAccountId: id, defaultCashAccountId: id, mobileMoneyClearingId: id };
+  }
   if (!financialAccountId) return defaults;
   const account = await prisma.financialAccount.findFirst({ where: { id: financialAccountId, companyId } });
   if (!account) throw new Error("The selected bank or cash account does not exist");
   if (!account.isActive) throw new Error(`${account.name} is inactive`);
   return { ...defaults, defaultBankAccountId: account.glAccountId, defaultCashAccountId: account.glAccountId, mobileMoneyClearingId: account.glAccountId };
+}
+
+/** Money received and waiting to be taken to the bank. */
+export async function undepositedFundsAccount(companyId: string) {
+  const id = (await defaultsFor(companyId)).undepositedFundsId;
+  if (!id) throw new Error("Choose an Undeposited funds account in Company setup, Posting accounts, before holding money for deposit");
+  return id;
 }
 
 /** Where opening balances are balanced: Opening Balance Equity, else the company's suspense or retained earnings account. */

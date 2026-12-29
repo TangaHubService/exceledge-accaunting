@@ -1,8 +1,8 @@
-import { ChevronDown, ChevronRight, Copy, ExternalLink, Gem, MoreVertical, Pencil, Printer, Sparkles, Star, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, ExternalLink, MoreVertical, Pencil, Printer, Sparkles, Star, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useFeedback } from "../../components/feedback";
 import { AskQuestion, CreateReportButton, ReportPicker, RpSelect } from "../../components/reports/kit";
-import { Drawer, Menu } from "../../components/ui";
+import { Drawer, EmptyState, Menu, PageHeader } from "../../components/ui";
 import { date } from "../../lib/format";
 import {
   type CustomReport,
@@ -46,7 +46,7 @@ function ReportRow({ entry }: { entry: ReportEntry }) {
   );
 }
 
-function ReportSectionCard({ title, badge, learnMore, hint, left, right, onCreate }: (typeof REPORT_SECTIONS)[number] & { onCreate?: () => void }) {
+function ReportSectionCard({ title, hint, left, right, onCreate }: (typeof REPORT_SECTIONS)[number] & { onCreate?: () => void }) {
   const [open, setOpen] = useState(true);
   return (
     <section className="rp-section">
@@ -55,12 +55,6 @@ function ReportSectionCard({ title, badge, learnMore, hint, left, right, onCreat
           {open ? <ChevronDown size={20} aria-hidden="true" /> : <ChevronRight size={20} aria-hidden="true" />}
         </button>
         <h2>{title}</h2>
-        {badge && <span className="rp-new">{badge}</span>}
-        {learnMore && (
-          <Link to="/employees" className="rp-learn">
-            <Gem size={18} strokeWidth={1.6} aria-hidden="true" /> {learnMore}
-          </Link>
-        )}
       </header>
       {open && (
         <>
@@ -95,23 +89,34 @@ export function StandardReports() {
   const lastMonth = periodRange("LAST_MONTH");
   return (
     <div className="rp-page">
+      <PageHeader title="All reports" description="Every report, grouped by the question it answers. Choose the star to keep one in Favourites." />
       <div className="rp-toolbar">
         <ReportPicker />
         <div className="rp-actions">
-          <AskQuestion beta />
+          <AskQuestion button />
           <CreateReportButton />
         </div>
       </div>
       <div className="rp-banner">
         <Sparkles size={20} aria-hidden="true" />
-        <span>I generated a financial summary for {monthLong(lastMonth.from.slice(0, 7))} to give you key insights into your finances.</span>
-        <Link to="/reports/management/company-overview?period=LAST_MONTH">Review Summary</Link>
+        <span>Your figures for {monthLong(lastMonth.from.slice(0, 7))} are ready to read in one place.</span>
+        <Link to="/reports/management/company-overview?period=LAST_MONTH">Open summary</Link>
       </div>
       <ReportSectionCard title="Favourites" left={favourites} right={[]} />
       {favourites.length === 0 && <p className="rp-muted rp-pad">Star a report below to keep it here.</p>}
       {REPORT_SECTIONS.map((s) => (
         <ReportSectionCard key={s.title} {...s} onCreate={() => document.querySelector<HTMLButtonElement>(".rp-split > .rp-btn")?.click()} />
       ))}
+    </div>
+  );
+}
+
+export function FavouriteReports() {
+  const { favourites } = useFavourites();
+  return (
+    <div className="rp-page">
+      <PageHeader title="Favourites" description="The reports you open most. Use the star next to any report to add or remove it." />
+      {favourites.length ? <ReportSectionCard title="Favourites" left={favourites} right={[]} /> : <EmptyState title="No favourites yet" body="Open All reports and choose the star next to a report." action={<Link className="btn btn-primary" to="/reports/standard">All reports</Link>} />}
     </div>
   );
 }
@@ -137,6 +142,7 @@ export function CustomReports() {
 
   return (
     <div className="rp-page">
+      <PageHeader title="Custom reports" description="Reports you have set up your own way." />
       <div className="rp-toolbar">
         <ReportPicker />
         <CreateReportButton />
@@ -344,11 +350,15 @@ export function ManagementReports() {
 
   return (
     <div className="rp-page">
-      <div className="rp-toolbar rp-toolbar-end">
-        <button type="button" className="rp-btn rp-btn-primary rp-btn-lg" onClick={() => setDraft(blankDraft())}>
-          + Management report
-        </button>
-      </div>
+      <PageHeader
+        title="Report packs"
+        description="Several reports in one document, ready to share with owners or a bank."
+        actions={
+          <button type="button" className="btn btn-primary" onClick={() => setDraft(blankDraft())}>
+            New report pack
+          </button>
+        }
+      />
       <div className="rp-table-wrap">
         <table className="rp-table rp-table-caps">
           <thead>

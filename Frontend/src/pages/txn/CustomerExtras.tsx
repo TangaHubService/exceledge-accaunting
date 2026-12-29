@@ -123,8 +123,7 @@ export function StatementForm() {
       title="Create statements"
       kind="statement"
       onClose={() => navigate("/customers")}
-      actions={["feedback", "help", "close"]}
-      feedbackLabel="Give feedback"
+      actions={["help", "close"]}
       footer={
         <TxnFooter
           left={<CancelButton tone="blue" onClick={() => navigate("/customers")} />}
@@ -254,7 +253,7 @@ export function ProposalStart() {
       <div className="txn-brand">
         <img src="/logo.jpeg" alt="" width={34} height={34} />
         <span className="txn-brand-sep" />
-        <span>Excel Edge ERP</span>
+        <span>Exceledge</span>
       </div>
       <header className="txn-head" style={{ background: "#fff" }}>
         <h1 style={{ margin: 0, fontSize: "var(--fs-3xl)", fontWeight: 800, color: "#0f1b8d" }}>Create proposal</h1>

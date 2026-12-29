@@ -1,5 +1,6 @@
-import { type ComponentType, type KeyboardEvent, useState } from "react";
+import { type ComponentType, type FormEvent, type KeyboardEvent, useState } from "react";
 import { useFeedback } from "../components/feedback";
+import { Footer, FormError, useSubmit } from "../components/forms";
 import {
   ApprovalsForm,
   BankingForm,
@@ -17,7 +18,7 @@ import {
   ProfileForm,
   type SectionProps,
 } from "../components/SetupForms";
-import { Badge, ErrorState, PageHeader, SkeletonRows } from "../components/ui";
+import { Badge, Drawer, ErrorState, Field, PageHeader, SkeletonRows } from "../components/ui";
 import { useCompany } from "../lib/company";
 import { calendarDate, date, dateTime, humanize } from "../lib/format";
 import { setQueryParam, useLocation } from "../lib/router";
@@ -31,7 +32,7 @@ const SECTION_LABELS: Record<string, string> = {
   ACCOUNTING_POLICIES: "Accounting policies",
   LOCALIZATION: "Tax and localisation",
   DEFAULT_POSTING_ACCOUNTS: "Default posting accounts",
-  INVENTORY_SETTINGS: "Inventory accounting",
+  INVENTORY_SETTINGS: "Stock",
   PARTY_DEFAULTS: "Customer and supplier defaults",
   BANKING_PAYMENT: "Banking and payment methods",
   TRANSACTION_NUMBERING: "Document numbering",
@@ -66,6 +67,50 @@ function sectionState(status: string) {
   return { tick: "", badge: <span className="subtle small">Not started</span> };
 }
 
+const CHOICES = [
+  "Records sales and costs when they happen, not when they are paid",
+  "Rwandan francs, with Rwandan VAT and withholding tax codes",
+  "A ready chart of accounts and document numbers",
+  "Monthly periods, twelve months to a year",
+  "No approvals, so one person can do everything",
+];
+
+/** The short way: two answers, the usual choices for the rest, and the books are open. */
+function QuickSetup({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const { api } = useSession();
+  const [tin, setTin] = useState("");
+  const [start, setStart] = useState(`${new Date().getFullYear()}-01`);
+  const [checked, setChecked] = useState(false);
+  const { busy, error, run } = useSubmit(onDone);
+  const tinError = checked && !/^\d{9}$/.test(tin) ? "A TIN has 9 digits" : "";
+  const startError = checked && !/^\d{4}-\d{2}$/.test(start) ? "Choose a month" : "";
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    setChecked(true);
+    if (!/^\d{9}$/.test(tin) || !/^\d{4}-\d{2}$/.test(start)) return;
+    void run(async () => {
+      await api("/api/v1/setup/recommended", { method: "POST", body: JSON.stringify({ taxIdentificationNumber: tin, booksStart: `${start}-01` }) });
+      return "Your books are open";
+    });
+  }
+  return (
+    <Drawer title="Recommended setup" onClose={onClose} footer={<Footer onCancel={onClose} busy={busy} label="Open my books" formId="quick-setup" />}>
+      <form id="quick-setup" noValidate onSubmit={submit}>
+      <FormError message={error} />
+      <Field label="Tax identification number (TIN)" error={tinError}>
+        <input className="input" inputMode="numeric" maxLength={9} value={tin} autoFocus onChange={(e) => setTin(e.target.value.replace(/\D/g, ""))} />
+      </Field>
+      <Field label="Month your financial year starts" hint="Pick the year you want to start keeping books from." error={startError}>
+        <input className="input" type="month" value={start} onChange={(e) => setStart(e.target.value)} />
+      </Field>
+      <p className="muted" style={{ marginBottom: 4 }}>This sets, for every part you haven't filled in:</p>
+      <ul style={{ margin: 0, paddingLeft: 18 }}>{CHOICES.map((c) => <li key={c}>{c}</li>)}</ul>
+      <p className="muted small">The currency and the way stock is valued can't change after this. Everything else can. If you owe or are owed money already, add opening balances next.</p>
+      </form>
+    </Drawer>
+  );
+}
+
 export function Setup() {
   const { api, apiWithMessage, can } = useSession();
   const { toast, confirm } = useFeedback();
@@ -73,6 +118,7 @@ export function Setup() {
   const { query } = useLocation();
   const [gate, setGate] = useState<Gate | null>(null);
   const [busy, setBusy] = useState<"" | "check" | "activate">("");
+  const [quick, setQuick] = useState(false);
 
   const d = company.dashboard;
   const snap = company.snapshot as unknown as FullSnapshot | undefined;
@@ -175,6 +221,16 @@ export function Setup() {
           )
         }
       />
+
+      {!activated && can("setup:activate") && can("setup:approve") && snap.profile?.registeredName && (
+        <div className="notice info">
+          <div className="grow">
+            <strong>Open your books in a minute.</strong> Answer two questions and use the usual choices for a Rwandan business, or go through each part yourself.
+          </div>
+          <button type="button" className="btn" onClick={() => setQuick(true)}>Use recommended setup</button>
+        </div>
+      )}
+      {quick && <QuickSetup onClose={() => setQuick(false)} onDone={() => { setQuick(false); setGate(null); company.reload(); }} />}
 
       {d.activationStatus === "CONFIGURATION_ERROR" && <div className="notice error">Some sections have configuration errors. Fix them before activating.</div>}
       {gate && !gate.canActivate && (

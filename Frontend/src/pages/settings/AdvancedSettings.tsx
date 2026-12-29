@@ -4,6 +4,7 @@ import { SettingsToggle } from "../../components/settings/SettingsToggle";
 import { useFeedback } from "../../components/feedback";
 import { useCoaSettings } from "../../lib/coa-settings";
 import { useCompany } from "../../lib/company";
+import { DATE_STYLES } from "../../lib/format";
 import { Link } from "../../lib/router";
 import { useResource } from "../../lib/session";
 
@@ -52,38 +53,34 @@ export function AdvancedSettings() {
           <SettingsToggle label="Enable account numbers" on={coa.useAccountNumbers} disabled={!coa.loaded} onChange={(on) => void setNumbers(on)} />
         </div>
       </section>
-        <SettingsSection id="adv-company" title="Company type" rows={[
-          { key: "taxForm", label: "Tax form", kind: "select", value: "Not configured", options: ["Not configured", "Corporate income tax", "Personal income tax", "Not for profit"], hint: "Select the tax classification applicable to your business.", soon: true },
-        ]} />
-        <SettingsSection id="adv-comms" title="Communications with Excel Edge" rows={[
-          { key: "marketing", label: "Receive product news by email", kind: "toggle", value: false, soon: true },
-        ]} />
         <SettingsSection id="adv-categories" title="Categories" rows={[
-          { key: "classes", label: "Track classes", kind: "toggle", value: false, soon: true },
-          { key: "locations", label: "Track locations", kind: "toggle", value: false, soon: true },
+          { key: "classes", label: "Track classes", kind: "toggle", value: false, hint: "Adds a class to every line, for profit by part of the business." },
+          { key: "warnClass", label: "Warn me when a line has no class", kind: "toggle", value: false },
+          { key: "locations", label: "Track locations", kind: "toggle", value: false, hint: "Adds a location to every transaction, for profit by branch or shop." },
+          { key: "manage", label: "Classes, locations and projects", kind: "link", value: "Manage", to: "/dimensions" },
         ]} />
         <SettingsSection id="adv-automation" title="Automation" rows={[
-          { key: "prefill", label: "Pre-fill forms with previously entered content", kind: "toggle", value: true, soon: true },
-          { key: "unbilled", label: "Automatically invoice unbilled activity", kind: "toggle", value: false, soon: true },
-          { key: "autoPay", label: "Automatically apply bill payments", kind: "toggle", value: true, soon: true },
+          { key: "prefill", label: "Start new bills from the supplier's last bill", kind: "toggle", value: false, hint: "Fills in the same lines, for you to check before saving." },
+          { key: "unbilled", label: "Invoice unbilled time and costs by itself", kind: "select", value: "Off", options: ["Off", "Every Monday", "First day of the month"], hint: "Makes and posts one invoice per customer that day. Anything that still needs a tax code is left for you, and you get a notification." },
+          { key: "autoPay", label: "Use supplier credits on new bills", kind: "toggle", value: false, hint: "Takes credits and unused payments off each new bill, oldest first." },
           { key: "recurring", label: "Recurring transactions", kind: "link", value: "Manage", to: "/accounting/recurring-transactions" },
           { key: "rules", label: "Bank rules", kind: "link", value: "Manage", to: "/banking/rules" },
         ]} />
         <SettingsSection id="adv-projects" title="Projects" rows={[
-          { key: "projects", label: "Organise all job-related activity in one place", kind: "toggle", value: true, soon: true },
+          { key: "projects", label: "Use projects", kind: "toggle", value: true, hint: "Turn off to take Projects out of the menu. Existing projects are kept." },
         ]} />
         <SettingsSection id="adv-language" title="Language" rows={[
-          { key: "language", label: "Language", kind: "select", value: "English", options: ["English", "Kinyarwanda", "French"], soon: true },
+          { key: "language", label: "Language for the company", kind: "select", value: "English", options: ["English", "Kinyarwanda", "French"], hint: "Anyone can choose their own under their account. Menus, lists and the dashboard are translated; other pages follow." },
         ]} />
       <section className="ee-settings-card">
         <header className="ee-settings-card-head"><h2>Currency</h2></header>
         <Fact label="Home currency" value={company.currency} />
       </section>
         <SettingsSection id="adv-other" title="Other preferences" rows={[
-          { key: "dateFormat", label: "Date format", kind: "select", value: "dd/mm/yyyy", options: ["dd/mm/yyyy", "mm/dd/yyyy", "yyyy-mm-dd"], soon: true },
-          { key: "cheque", label: "Warn me if duplicate cheque number is used", kind: "toggle", value: true, soon: true },
-          { key: "journal", label: "Warn me if duplicate journal number is used", kind: "toggle", value: false, soon: true },
-          { key: "inactive", label: "Notify me if inactive for", kind: "select", value: "1 hour", options: ["30 minutes", "1 hour", "3 hours"], soon: true },
+          { key: "dateFormat", label: "Date format", kind: "select", value: DATE_STYLES[0], options: [...DATE_STYLES], hint: "How dates are shown in lists and reports. Date boxes follow your device." },
+          { key: "cheque", label: "Refuse a cheque number used before", kind: "toggle", value: true, hint: "Checked on the same bank account." },
+          { key: "journal", label: "Warn me when a journal number is used again", kind: "toggle", value: false },
+          { key: "inactive", label: "Sign people out after no activity for", kind: "select", value: "Never", options: ["Never", "30 minutes", "1 hour", "3 hours"], hint: "Warns a minute before. Unsaved work is lost." },
         ]} />
     </SettingsLayout>
   );

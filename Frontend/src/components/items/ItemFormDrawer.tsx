@@ -1,8 +1,9 @@
-import { AlertTriangle, Boxes, Package, ShoppingCart, Tag, Wrench } from "lucide-react";
+import { AlertTriangle, Boxes, Layers, Package, Plus, ShoppingCart, Tag, Trash2, Wrench } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { accountOptions } from "../../pages/Accounts";
 import { useCompany } from "../../lib/company";
-import { amount, date, humanize } from "../../lib/format";
+import { amount, date, humanize, isoDay } from "../../lib/format";
+import type { ProductItem } from "../../lib/txn";
 import { useResource, useSession } from "../../lib/session";
 import type { AccountType, ItemDetail, ItemDuplicate, ItemType, Supplier, TaxCode, TaxType } from "../../lib/types";
 import { Footer, FormError, MoneyInput, parseAmount, useSubmit } from "../forms";
@@ -10,12 +11,13 @@ import { Select } from "../Select";
 import { Section } from "../suppliers/SupplierFormDrawer";
 import { Drawer, Field } from "../ui";
 
-export const ITEM_TYPE_LABEL: Record<ItemType, string> = { SERVICE: "Service", NON_INVENTORY: "Non-stock", INVENTORY: "Stock" };
+export const ITEM_TYPE_LABEL: Record<ItemType, string> = { SERVICE: "Service", NON_INVENTORY: "Non-stock", INVENTORY: "Stock", BUNDLE: "Bundle" };
 
 const TYPE_CHOICES: Array<{ value: ItemType; title: string; body: string; icon: typeof Wrench }> = [
   { value: "SERVICE", title: "Service", body: "Work you sell or buy, like hours, delivery or installation.", icon: Wrench },
   { value: "NON_INVENTORY", title: "Non-stock", body: "Goods you buy or sell without counting stock, like supplies.", icon: Package },
-  { value: "INVENTORY", title: "Stock", body: "Counted goods. These come from the ERP, which keeps quantities and cost.", icon: Boxes },
+  { value: "INVENTORY", title: "Stock", body: "Counted goods. Bills add to them and invoices take from them.", icon: Boxes },
+  { value: "BUNDLE", title: "Bundle", body: "Items you sell together, like a starter kit. Each is listed on the invoice.", icon: Layers },
 ];
 
 const SALES_TAX_TYPES: TaxType[] = ["OUTPUT_VAT", "ZERO_RATED", "EXEMPT", "EXCISE", "OTHER"];
@@ -42,14 +44,18 @@ type Draft = {
   purchaseTaxCode: string;
   preferredSupplierId: string;
   reorderPoint: string;
+  openingQuantity: string;
+  openingCost: string;
+  openingDate: string;
+  components: Array<{ itemId: string; quantity: string }>;
 };
 
 const money = (n: number | null | undefined) => (n == null ? "" : String(n));
 
-function draftFrom(item: ItemDetail | undefined, copy: boolean, initialName: string): Draft {
+function draftFrom(item: ItemDetail | undefined, copy: boolean, initialName: string, ownsStock: boolean): Draft {
   const buys = Boolean(item && (item.purchaseCost != null || item.purchaseDescription || item.expenseAccount || item.preferredSupplier));
   return {
-    type: copy && item?.type === "INVENTORY" ? "NON_INVENTORY" : item?.type ?? "SERVICE",
+    type: copy && item?.type === "INVENTORY" && !ownsStock ? "NON_INVENTORY" : item?.type ?? "SERVICE",
     name: copy ? `${item!.name} (copy)` : item?.name ?? initialName,
     sku: copy ? "" : item?.sku ?? "",
     category: item?.category ?? "",
@@ -67,6 +73,10 @@ function draftFrom(item: ItemDetail | undefined, copy: boolean, initialName: str
     purchaseTaxCode: item?.purchaseTaxCode ?? "",
     preferredSupplierId: item?.preferredSupplier?.id ?? "",
     reorderPoint: copy ? "" : money(item?.reorderPoint),
+    openingQuantity: "",
+    openingCost: "",
+    openingDate: isoDay(),
+    components: item?.components?.length ? item.components.map((c) => ({ itemId: c.itemId, quantity: String(c.quantity) })) : [{ itemId: "", quantity: "1" }],
   };
 }
 
@@ -77,6 +87,17 @@ function validate(d: Draft) {
   if (d.sells && bad(d.salesPrice)) e.salesPrice = "Enter a price of 0 or more";
   if (d.buys && bad(d.purchaseCost)) e.purchaseCost = "Enter a cost of 0 or more";
   if (bad(d.reorderPoint)) e.reorderPoint = "Enter 0 or more";
+  if (d.type === "INVENTORY" && d.openingQuantity.trim()) {
+    if (!(parseAmount(d.openingQuantity) > 0)) e.openingQuantity = "Enter more than 0, or leave it empty";
+    if (!(parseAmount(d.openingCost) > 0)) e.openingCost = "Enter what each one cost you";
+    if (!d.openingDate) e.openingDate = "Choose the date you counted";
+  }
+  if (d.type === "BUNDLE") {
+    const used = d.components.filter((c) => c.itemId);
+    if (!used.length) e.components = "Add at least one item to the bundle";
+    else if (new Set(used.map((c) => c.itemId)).size !== used.length) e.components = "Each item can be in the bundle once; change its quantity instead";
+    else if (used.some((c) => !(parseAmount(c.quantity) > 0))) e.components = "Enter how many of each item";
+  }
   return e;
 }
 
@@ -141,10 +162,10 @@ function ItemForm({
   onSaved: (item: ItemDetail) => void;
 }) {
   const { api, can } = useSession();
-  const { accounts, currency } = useCompany();
+  const { accounts, currency, ownsStock } = useCompany();
   const taxCodes = useResource<TaxCode[]>(can("tax:view") ? "/api/v1/tax/codes" : null);
   const suppliers = useResource<Supplier[]>(can("ap:view") ? "/api/v1/ap/suppliers" : null);
-  const [d, setD] = useState<Draft>(() => draftFrom(item, !editing && Boolean(item), initialName));
+  const [d, setD] = useState<Draft>(() => draftFrom(item, !editing && Boolean(item), initialName, ownsStock));
   const [submitted, setSubmitted] = useState(false);
   const [touched, setTouched] = useState<Partial<Record<keyof Draft, boolean>>>({});
   const [open, setOpen] = useState<Record<SectionId, boolean>>({ sales: true, purchasing: true, stock: true });
@@ -153,6 +174,10 @@ function ItemForm({
 
   const erp = editing && item?.source === "ERP";
   const stock = d.type === "INVENTORY";
+  const bundle = d.type === "BUNDLE";
+  const choices = useResource<ProductItem[]>(bundle ? "/api/v1/inventory/items/options" : null);
+  const componentOptions = useMemo(() => (choices.data ?? []).filter((i) => i.type !== "BUNDLE").map((i) => ({ value: i.id, label: i.name, hint: i.sku ?? undefined })), [choices.data]);
+  const bundlePrice = d.components.reduce((sum, c) => sum + (choices.data?.find((i) => i.id === c.itemId)?.salesPrice ?? 0) * (parseAmount(c.quantity) || 0), 0);
   const errors = useMemo(() => validate(d), [d]);
   const show = (k: keyof Draft) => (submitted || touched[k] ? errors[k] : undefined);
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setD((x) => ({ ...x, [k]: v }));
@@ -209,7 +234,7 @@ function ItemForm({
       setOpen((o) => ({
         sales: o.sales || bad.includes("salesPrice"),
         purchasing: o.purchasing || bad.includes("purchaseCost"),
-        stock: o.stock || bad.includes("reorderPoint"),
+        stock: o.stock || (["reorderPoint", "openingQuantity", "openingCost", "openingDate"] as const).some((k) => bad.includes(k)),
       }));
       return;
     }
@@ -227,13 +252,18 @@ function ItemForm({
       incomeAccountId: d.sells ? d.incomeAccountId || empty : empty,
       salesTaxCode: d.sells ? d.salesTaxCode || empty : empty,
       purchaseDescription: d.buys ? text(d.purchaseDescription) : empty,
-      purchaseCost: d.buys && !stock ? num(d.purchaseCost) : empty,
+      purchaseCost: d.buys && (!stock || ownsStock) ? num(d.purchaseCost) : empty,
       expenseAccountId: d.buys && !stock ? d.expenseAccountId || empty : empty,
       purchaseTaxCode: d.buys ? d.purchaseTaxCode || empty : empty,
       preferredSupplierId: d.buys ? d.preferredSupplierId || empty : empty,
     };
     if (!erp) Object.assign(body, { name: d.name.trim(), sku: text(d.sku), category: text(d.category), unit: text(d.unit), type: d.type });
     if (stock) body.reorderPoint = num(d.reorderPoint);
+    if (stock && !editing && d.openingQuantity.trim()) body.opening = { quantity: parseAmount(d.openingQuantity), unitCost: parseAmount(d.openingCost), date: d.openingDate };
+    if (bundle) {
+      for (const key of ["salesPrice", "incomeAccountId", "salesTaxCode", "purchaseDescription", "purchaseCost", "expenseAccountId", "purchaseTaxCode", "preferredSupplierId"]) body[key] = empty;
+      body.components = d.components.filter((c) => c.itemId).map((c) => ({ itemId: c.itemId, quantity: parseAmount(c.quantity) }));
+    }
     if (editing) body.isActive = d.isActive;
     void run(async () => {
       const saved = editing
@@ -245,7 +275,7 @@ function ItemForm({
   }
 
   const toggle = (id: SectionId) => () => setOpen((o) => ({ ...o, [id]: !o[id] }));
-  const typeLocked = editing && (item?.type === "INVENTORY" || erp);
+  const typeLocked = editing && (item?.type === "INVENTORY" || item?.type === "BUNDLE" || erp);
   const erpHint = erp ? "Managed in the ERP" : undefined;
 
   return (
@@ -265,8 +295,8 @@ function ItemForm({
 
         {!typeLocked && (
           <div className="ps-types" role="radiogroup" aria-label="Item type">
-            {TYPE_CHOICES.map((t) => {
-              const disabled = t.value === "INVENTORY";
+            {TYPE_CHOICES.filter((t) => !editing || (t.value !== "INVENTORY" && t.value !== "BUNDLE")).map((t) => {
+              const disabled = t.value === "INVENTORY" && !ownsStock;
               const Icon = t.icon;
               return (
                 <button
@@ -282,7 +312,7 @@ function ItemForm({
                 >
                   <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
                   <span className="strong">{t.title}</span>
-                  <span className="sub">{t.body}</span>
+                  <span className="sub">{disabled ? "Counted goods. These come from the ERP, which keeps quantities and cost." : t.body}</span>
                 </button>
               );
             })}
@@ -360,7 +390,30 @@ function ItemForm({
           </div>
         </div>
 
-        <Section
+        {bundle && (
+          <div className="ps-bundle">
+            <h3>What is in the bundle</h3>
+            {show("components") && <p className="field-error" role="alert">{errors.components}</p>}
+            {d.components.map((c, i) => (
+              <div className="ps-bundle-row" key={i}>
+                <Select value={c.itemId} onChange={(v) => set("components", d.components.map((x, j) => (j === i ? { ...x, itemId: v } : x)))} options={componentOptions} placeholder={choices.loading ? "Loading…" : "Choose an item"} aria-label={`Item ${i + 1}`} />
+                <input className="input" inputMode="decimal" value={c.quantity} onChange={(e) => set("components", d.components.map((x, j) => (j === i ? { ...x, quantity: e.target.value } : x)))} aria-label={`Quantity ${i + 1}`} />
+                <button type="button" className="icon-button" aria-label={`Remove item ${i + 1}`} disabled={d.components.length === 1} onClick={() => set("components", d.components.filter((_, j) => j !== i))}>
+                  <Trash2 size={16} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+            <button type="button" className="btn btn-sm" onClick={() => set("components", [...d.components, { itemId: "", quantity: "1" }])}>
+              <Plus size={14} aria-hidden="true" />
+              Add item
+            </button>
+            <p className="small muted">
+              Choosing this bundle on an invoice lists these items, each at its own price: {currency} {amount(bundlePrice, bundlePrice % 1 ? 2 : 0)} together.
+            </p>
+          </div>
+        )}
+
+        {!bundle && <Section
           title="Sales"
           icon={Tag}
           open={open.sales}
@@ -387,9 +440,9 @@ function ItemForm({
               </Field>
             </div>
           )}
-        </Section>
+        </Section>}
 
-        <Section
+        {!bundle && <Section
           title="Purchasing"
           icon={ShoppingCart}
           open={open.purchasing}
@@ -405,7 +458,7 @@ function ItemForm({
               <Field label="Description on purchase forms" className="span-2">
                 <textarea className="input" rows={2} value={d.purchaseDescription} onChange={(e) => set("purchaseDescription", e.target.value)} maxLength={1000} />
               </Field>
-              {!stock && (
+              {(!stock || ownsStock) && (
                 <Field label={`Cost (${currency})`} error={show("purchaseCost")}>
                   <MoneyInput value={d.purchaseCost} onChange={(v) => set("purchaseCost", v)} invalid={Boolean(show("purchaseCost"))} aria-label="Cost" />
                 </Field>
@@ -423,9 +476,28 @@ function ItemForm({
               </Field>
             </div>
           )}
-        </Section>
+        </Section>}
 
-        {stock && item && (
+        {stock && !editing && (
+          <Section title="Stock" icon={Boxes} open={open.stock} onToggle={toggle("stock")} summary={d.openingQuantity ? `${d.openingQuantity} to start` : "None yet"}>
+            <div className="form-grid">
+              <Field label="Quantity you have now" error={show("openingQuantity")} hint="Leave empty if you have none">
+                <input className="input" inputMode="decimal" value={d.openingQuantity} onChange={(e) => set("openingQuantity", e.target.value)} onBlur={blur("openingQuantity")} />
+              </Field>
+              <Field label={`What each one cost (${currency})`} error={show("openingCost")}>
+                <MoneyInput value={d.openingCost} onChange={(v) => set("openingCost", v)} invalid={Boolean(show("openingCost"))} aria-label="What each one cost" />
+              </Field>
+              <Field label="Counted on" error={show("openingDate")}>
+                <input className="input" type="date" value={d.openingDate} onChange={(e) => set("openingDate", e.target.value)} />
+              </Field>
+              <Field label="Reorder point" error={show("reorderPoint")} hint="Flag the item as low stock at or below this quantity">
+                <input className="input" inputMode="decimal" value={d.reorderPoint} onChange={(e) => set("reorderPoint", e.target.value)} onBlur={blur("reorderPoint")} />
+              </Field>
+            </div>
+          </Section>
+        )}
+
+        {stock && editing && item && (
           <Section
             title="Stock"
             icon={Boxes}
@@ -443,6 +515,10 @@ function ItemForm({
               <div>
                 <span className="field-label">Stock value ({currency})</span>
                 <span className="ps-stock-num">{amount(item.value ?? 0, 2)}</span>
+              </div>
+              <div>
+                <span className="field-label">On order</span>
+                <span className="ps-stock-num">{amount(item.onOrder ?? 0)}</span>
               </div>
               <div>
                 <span className="field-label">Average cost</span>
@@ -470,7 +546,7 @@ function ItemForm({
               </table>
             )}
             <p className="small muted">
-              Quantities and cost come from the ERP
+              {ownsStock ? "Change the quantity with a bill, an invoice or a stock adjustment" : "Quantities and cost come from the ERP"}
               {item.lastMovement ? `; last movement ${humanize(item.lastMovement.kind).toLowerCase()} on ${date(item.lastMovement.movementDate)}` : ""}.
             </p>
             <div className="form-grid">

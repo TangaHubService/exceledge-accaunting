@@ -6,6 +6,7 @@ import {
   hasCapability,
 } from "@exceledge/accounting-domain";
 import { env } from "../config/env";
+import { PRACTICE_HEADER, practiceIdFor } from "../lib/practice";
 import { prisma } from "../lib/prisma";
 import { effectiveAccess } from "../modules/users/access.service";
 
@@ -20,8 +21,27 @@ export interface ErpTokenPayload {
   branchIds?: number[];
 }
 
-/** Read-only capabilities an API key may carry. */
-export const API_KEY_SCOPES = ["report:view", "gl:view", "ar:view", "ap:view"] as const satisfies readonly AccountingCapability[];
+/** What an API key may be allowed to do. The `:manage` ones work only on the routes in `API_KEY_WRITES`. */
+export const API_KEY_SCOPES = ["report:view", "gl:view", "ar:view", "ap:view", "expense:view", "ar:manage", "ap:manage", "expense:manage"] as const satisfies readonly AccountingCapability[];
+/** Creating records needs reading them, so each write scope brings its read scope. */
+export const READ_FOR_WRITE: Partial<Record<ApiKeyScope, ApiKeyScope>> = { "ar:manage": "ar:view", "ap:manage": "ap:view", "expense:manage": "expense:view" };
+
+/**
+ * The only changes an API key can make: adding and correcting contacts, and recording documents. Voiding, refunds,
+ * write-offs, settings and approvals stay with people. Expenses are saved for a person to approve and post.
+ */
+export const API_KEY_WRITES: Array<{ method: "POST" | "PATCH"; path: string; scope: ApiKeyScope; summary: string }> = [
+  { method: "POST", path: "/api/v1/ar/customers", scope: "ar:manage", summary: "Add a customer" },
+  { method: "PATCH", path: "/api/v1/ar/customers/:id", scope: "ar:manage", summary: "Change a customer" },
+  { method: "POST", path: "/api/v1/ar/invoices", scope: "ar:manage", summary: "Create and post an invoice" },
+  { method: "POST", path: "/api/v1/ar/receipts", scope: "ar:manage", summary: "Record a customer payment" },
+  { method: "POST", path: "/api/v1/ar/credit-notes", scope: "ar:manage", summary: "Create a credit note" },
+  { method: "POST", path: "/api/v1/ap/suppliers", scope: "ap:manage", summary: "Add a supplier" },
+  { method: "PATCH", path: "/api/v1/ap/suppliers/:id", scope: "ap:manage", summary: "Change a supplier" },
+  { method: "POST", path: "/api/v1/ap/bills", scope: "ap:manage", summary: "Create a bill" },
+  { method: "POST", path: "/api/v1/expenses", scope: "expense:manage", summary: "Create a draft expense" },
+];
+const WRITE_ROUTES = API_KEY_WRITES.map((w) => ({ ...w, match: new RegExp(`^${w.path.replace(/:\w+/g, "[\\w-]+")}/?$`) }));
 export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
 
 export interface AuthedRequest extends Request {
@@ -52,21 +72,29 @@ function presentedApiKey(req: Request) {
   return auth?.startsWith("ApiKey ") ? auth.slice("ApiKey ".length).trim() : undefined;
 }
 
-/** Accepts an ERP user token, or a company API key on read-only (GET) requests. */
-export async function authenticate(req: AuthedRequest, res: Response, next: NextFunction) {
+/** The live API key a request presents, if any. */
+export async function findApiKey(req: Request) {
   const token = presentedApiKey(req);
-  if (!token) return authenticateErpJwt(req, res, next);
-  if (req.method !== "GET") {
-    return res.status(403).json({ success: false, error: "API keys are read-only" });
-  }
+  if (!token) return null;
   const candidates = await prisma.apiCredential.findMany({ where: { prefix: token.slice(0, 8) } });
   const presented = sha256(token);
   const match = candidates.find((c) => {
     const stored = Buffer.from(c.tokenHash, "hex");
     return stored.length === presented.length && timingSafeEqual(stored, presented);
   });
-  if (!match || match.revokedAt || (match.expiresAt && match.expiresAt <= new Date())) {
-    return res.status(401).json({ success: false, error: "Invalid, revoked or expired API key" });
+  return !match || match.revokedAt || (match.expiresAt && match.expiresAt <= new Date()) ? null : match;
+}
+
+/** Accepts an ERP user token, or a company API key on reads and on the few writes a key may make. */
+export async function authenticate(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!presentedApiKey(req)) return authenticateErpJwt(req, res, next);
+  const match = await findApiKey(req);
+  if (!match) return res.status(401).json({ success: false, error: "Invalid, revoked or expired API key" });
+  const path = req.originalUrl.split("?")[0];
+  if (req.method !== "GET") {
+    if (!WRITE_ROUTES.some((w) => w.method === req.method && w.match.test(path))) return res.status(403).json({ success: false, error: "API keys can't do this. The API reference lists what they can" });
+    // Without it, a caller that repeats a request after a lost answer would post twice.
+    if (req.method === "POST" && !req.header("idempotency-key")) return res.status(400).json({ success: false, error: "Send an Idempotency-Key header, a new one for each record" });
   }
   const now = new Date();
   const usage = await prisma.apiKeyUsage.create({
@@ -85,6 +113,12 @@ export async function authenticate(req: AuthedRequest, res: Response, next: Next
   });
   await prisma.apiCredential.update({ where: { id: match.id }, data: { lastUsedAt: now } });
   req.apiKey = { id: match.id, scopes: match.scopes };
+  if (req.method !== "GET") {
+    // Recorded as the person who issued the key, with a role that shows a key did it.
+    req.erpUser = { userId: match.createdByErpUserId ?? 0, email: "", role: "API_KEY" };
+    req.organizationRole = "API_KEY";
+    req.capabilities = new Set(match.scopes);
+  }
   req.companyId = match.companyId;
   return next();
 }
@@ -155,7 +189,7 @@ export async function resolveCompany(req: AuthedRequest, res: Response, next: Ne
   // Use upsert: the overview page fires ~8 requests in parallel on first login,
   // and findUnique-then-create races (P2002 on externalErpOrganizationId).
   // Upsert narrows the race; the P2002 catch covers two simultaneous first-time inserts.
-  let company;
+  let company: { id: string };
   try {
     company = await prisma.company.upsert({
       where: { externalErpOrganizationId: externalId },
@@ -194,6 +228,12 @@ export async function resolveCompany(req: AuthedRequest, res: Response, next: Ne
     }
   }
 
+  if (req.header(PRACTICE_HEADER)) {
+    // Only ever this organization's own practice books, with the access the person has in the real ones.
+    const practice = await prisma.company.findUnique({ where: { externalErpOrganizationId: practiceIdFor(externalId) }, select: { id: true } });
+    if (!practice) return res.status(409).json({ success: false, code: "NO_PRACTICE", error: "The practice company isn't open" });
+    company = practice;
+  }
   req.companyId = company.id;
   return next();
 }

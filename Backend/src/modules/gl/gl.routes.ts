@@ -1,3 +1,4 @@
+import { companyDims } from "../../lib/dimensions";
 import { Router } from "express";
 import {
   AuthedRequest,
@@ -5,7 +6,7 @@ import {
   requireCapability,
   resolveCompany,
 } from "../../middleware/auth";
-import { exportFormat, queryDay, queryDims, sendReport } from "../../lib/report-export";
+import { exportFormat, queryDay, sendReport } from "../../lib/report-export";
 import { ledgerDocument } from "../books/report-documents";
 import * as gl from "./gl.service";
 
@@ -25,7 +26,7 @@ glRouter.get("/accounts/:accountId", async (req: AuthedRequest, res) => {
     const data = await gl.getAccountLedger(req.companyId!, req.params.accountId, {
       from: queryDay(req.query.from, "start", "from"),
       to: queryDay(req.query.to, "end", "to"),
-      dims: queryDims(req.query),
+      dims: await companyDims(req.companyId!, req.query),
       ...(format ? {} : { page, pageSize }),
     });
     if (format) return await sendReport(res, await ledgerDocument(req.companyId!, data), format);

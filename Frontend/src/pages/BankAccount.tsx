@@ -1,5 +1,6 @@
 import { Calculator, Check, FileUp, Pencil, Scale, Trash2 } from "lucide-react";
 import { type CSSProperties, useState } from "react";
+import { OpenLink } from "../components/OpenLink";
 import { CashCountForm, FinancialAccountForm, StartReconciliationForm, StatementImportForm, TransactionDrawer, useConfirmAction } from "../components/BankingForms";
 import { Badge, EmptyState, Field, Figure, Loadable, Menu, PageHeader } from "../components/ui";
 import { accountSubtitle, hasStatement, isCash } from "../lib/banking";
@@ -178,9 +179,9 @@ export function BankAccount({ id }: { id: string }) {
                                   {r.description || "—"}
                                   <span className="sub">
                                     {r.transactionNumber ?? moduleLabel(r.sourceModule)} ·{" "}
-                                    <Link to={`/journals?id=${r.journalId}`} onClick={(e) => e.stopPropagation()}>
+                                    <OpenLink to={`JOURNAL:${r.journalId}`}>
                                       {r.journalNumber}
-                                    </Link>
+                                    </OpenLink>
                                   </span>
                                 </td>
                                 <td className="hide-md muted">{r.reference ?? ""}</td>
@@ -241,7 +242,7 @@ export function BankAccount({ id }: { id: string }) {
                     <div className="panel">
                       <EmptyState
                         title="No statements imported"
-                        body="Export the statement from online banking as CSV, OFX, QIF or CAMT.053 and import it here to match it to the books."
+                        body="Export the statement from online banking as Excel, CSV, OFX, QIF or CAMT.053 and import it here to match it to the books."
                         action={
                           manage && (
                             <button type="button" className="btn btn-primary" onClick={() => setExtra("import")}>

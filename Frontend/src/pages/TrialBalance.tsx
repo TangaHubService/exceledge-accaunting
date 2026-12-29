@@ -97,7 +97,7 @@ export function TrialBalance() {
         description="Closing balance of every account from posted journals."
         actions={
           <>
-            <ExportButtons path={path} filename={`trial-balance-${asOf}`} />
+            <ExportButtons path={path} filename={`trial-balance-${asOf}`} schedule="trial-balance" />
             <button type="button" className="btn" onClick={() => window.print()}>
               <Printer size={16} aria-hidden="true" />
               Print

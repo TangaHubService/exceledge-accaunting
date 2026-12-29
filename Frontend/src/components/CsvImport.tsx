@@ -4,6 +4,7 @@ import { useFeedback } from "./feedback";
 import { Select } from "./Select";
 import { Badge, PageHeader } from "./ui";
 import { plural } from "../lib/format";
+import { type DateOrder, headerRow, isBlank, readTable, toIsoDate } from "../lib/table-file";
 import { navigate } from "../lib/router";
 import { useSession } from "../lib/session";
 import type { CustomerImportResult } from "../lib/types";
@@ -11,7 +12,7 @@ import type { CustomerImportResult } from "../lib/types";
 type ImportResult = CustomerImportResult;
 
 /** A field the import endpoint accepts, with the header spellings recognised automatically. */
-export type CsvImportField = { key: string; label: string; aliases: string[]; number?: boolean; integer?: boolean; boolean?: boolean };
+export type CsvImportField = { key: string; label: string; aliases: string[]; number?: boolean; integer?: boolean; boolean?: boolean; date?: boolean };
 
 export type CsvImportConfig = {
   fields: CsvImportField[];
@@ -21,42 +22,31 @@ export type CsvImportConfig = {
   listPath: string;
   /** One example data row for the downloadable template, in `fields` order. */
   templateRow: string;
+  /** Fields that must be matched before the file can be checked. Default: the name. */
+  required?: string[];
+  /** One line saying what this import does. */
+  hint?: string;
+  /** The server reads dates and numbers itself, so it gets the text and is told the order dates are written in. */
+  serverReads?: boolean;
+  back?: { to: string; label: string };
 };
 
-/** RFC 4180-ish CSV: quoted fields, doubled quotes, CRLF or LF. */
-function parseCsv(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = "";
-  let quoted = false;
-  const src = text.replace(/^﻿/, "");
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (quoted) {
-      if (ch === '"' && src[i + 1] === '"') {
-        cell += '"';
-        i++;
-      } else if (ch === '"') quoted = false;
-      else cell += ch;
-    } else if (ch === '"') quoted = true;
-    else if (ch === ",") {
-      row.push(cell);
-      cell = "";
-    } else if (ch === "\n" || ch === "\r") {
-      if (ch === "\r" && src[i + 1] === "\n") i++;
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-    } else cell += ch;
+const DATE_ORDERS = [
+  { value: "DMY", label: "Day first (31/01/2026)" },
+  { value: "MDY", label: "Month first (01/31/2026)" },
+  { value: "YMD", label: "Year first (2026-01-31)" },
+];
+/** The first date in the file that can only be read one way settles the order; otherwise the person checks it. */
+function guessDateOrder(cells: string[]): DateOrder {
+  for (const c of cells) {
+    const m = c.trim().match(/^(\d{1,4})[/.\- ](\d{1,2})[/.\- ]\d{1,4}$/);
+    if (!m) continue;
+    if (m[1].length === 4) return "YMD";
+    if (Number(m[1]) > 12) return "DMY";
+    if (Number(m[2]) > 12) return "MDY";
   }
-  if (cell || row.length) {
-    row.push(cell);
-    rows.push(row);
-  }
-  return rows.filter((r) => r.some((c) => c.trim()));
+  return "DMY";
 }
-
 
 /**
  * Upload a CSV, match its columns, check it on the server (dry run), then import.
@@ -64,6 +54,7 @@ function parseCsv(text: string): string[][] {
  */
 export function CsvImportPage({ config }: { config: CsvImportConfig }) {
   const { fields: FIELDS, noun, nounPlural, endpoint, listPath } = config;
+  const required = config.required ?? ["name"];
   const guess = (header: string) => {
     const h = header.trim().toLowerCase();
     return FIELDS.find((f) => f.aliases.includes(h))?.key ?? "";
@@ -73,6 +64,10 @@ export function CsvImportPage({ config }: { config: CsvImportConfig }) {
   const input = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
   const [table, setTable] = useState<string[][]>([]);
+  /** Where each row sits in the file, so problems name the row the person sees there. */
+  const [lines, setLines] = useState<number[]>([]);
+  const [dateFormat, setDateFormat] = useState<DateOrder>("DMY");
+  const [again, setAgain] = useState(false);
   const [mapping, setMapping] = useState<string[]>([]);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -80,7 +75,8 @@ export function CsvImportPage({ config }: { config: CsvImportConfig }) {
 
   const headers = table[0] ?? [];
   const body = table.slice(1);
-  const mappedName = mapping.includes("name");
+  const missing = required.filter((k) => !mapping.includes(k)).map((k) => FIELDS.find((f) => f.key === k)?.label.replace(" *", "") ?? k);
+  const ready = missing.length === 0;
 
   const rows = useMemo(
     () =>
@@ -92,7 +88,9 @@ export function CsvImportPage({ config }: { config: CsvImportConfig }) {
           const raw = (cells[i] ?? "").trim().replace(/^'(?=[=+\-@])/, "");
           if (!raw) return;
           const field = FIELDS.find((f) => f.key === key);
-          if (field?.number) {
+          if (config.serverReads) out[key] = raw;
+          else if (field?.date) out[key] = toIsoDate(raw, dateFormat);
+          else if (field?.number) {
             const n = Number(raw.replace(/[,\s]/g, ""));
             if (Number.isFinite(n)) out[key] = field.integer ? Math.round(n) : n;
           } else if (field?.boolean) out[key] = /^(y|yes|true|1|x)$/i.test(raw);
@@ -100,27 +98,39 @@ export function CsvImportPage({ config }: { config: CsvImportConfig }) {
         });
         return out;
       }),
-    [body, mapping],
+    [table, mapping, dateFormat],
   );
 
   async function onFile(file: File) {
     setError("");
     setResult(null);
-    if (!/\.csv$/i.test(file.name)) return setError("Choose a .csv file. In Excel, use File → Save As → CSV.");
-    if (file.size > 5 * 1024 * 1024) return setError("The file is larger than 5 MB. Split it into smaller files.");
-    const parsed = parseCsv(await file.text());
+    setAgain(false);
+    let read: string[][];
+    try {
+      read = await readTable(file, api);
+    } catch (e) {
+      return setError((e as Error).message);
+    }
+    const start = headerRow(read, (c) => Boolean(guess(c)));
+    const numbered = read.map((cells, i) => ({ cells, line: i + 1 })).slice(start).filter((r) => !isBlank(r.cells));
+    const parsed = numbered.map((r) => r.cells);
     if (parsed.length < 2) return setError(`The file needs a header row and at least one ${noun}.`);
-    if (parsed.length - 1 > 2000) return setError(`Import at most 2,000 ${nounPlural} at a time.`);
+    if (parsed.length - 1 > 2000) return setError(`Import at most 2,000 rows at a time.`);
     setFileName(file.name);
+    setLines(numbered.map((r) => r.line));
     setTable(parsed);
-    setMapping(parsed[0].map(guess));
+    // Two columns can't both be the same field; the first match keeps it.
+    const used = new Set<string>();
+    const matched = parsed[0].map(guess).map((k) => (k && !used.has(k) ? (used.add(k), k) : ""));
+    setMapping(matched);
+    setDateFormat(guessDateOrder(parsed.slice(1, 200).flatMap((r) => r.filter((_, i) => FIELDS.find((f) => f.key === matched[i])?.date))));
   }
 
   async function send(dryRun: boolean) {
     setBusy(true);
     setError("");
     try {
-      const res = await api<ImportResult>(endpoint, { method: "POST", body: JSON.stringify({ dryRun, rows }) });
+      const res = await api<ImportResult>(endpoint, { method: "POST", body: JSON.stringify({ dryRun, rows, ...(config.serverReads ? { dateFormat, again } : {}) }) });
       setResult(res);
       if (!dryRun) toast(`${plural(res.succeeded, noun)} imported${res.failed ? `, ${res.failed} skipped` : ""}`, res.failed ? { error: true } : undefined);
     } catch (e) {
@@ -143,7 +153,7 @@ export function CsvImportPage({ config }: { config: CsvImportConfig }) {
 
   return (
     <div className="cust-import">
-      <PageHeader title={`Import ${nounPlural}`} back={{ to: listPath, label: nounPlural[0].toUpperCase() + nounPlural.slice(1) }} description="Upload a CSV, match its columns, check it, then import. Each row is saved on its own, so one bad row doesn't stop the rest." />
+      <PageHeader title={`Import ${nounPlural}`} back={config.back ?? { to: listPath, label: nounPlural[0].toUpperCase() + nounPlural.slice(1) }} description={`${config.hint ? `${config.hint} ` : ""}Upload an Excel or CSV file, match its columns, check it, then import. One bad row doesn't stop the rest.`} />
 
       {error && (
         <div className="notice error" role="alert" style={{ marginBottom: 16 }}>
@@ -152,10 +162,10 @@ export function CsvImportPage({ config }: { config: CsvImportConfig }) {
       )}
 
       <section className="panel panel-body cust-import-step">
-        <h3>1. Upload a CSV file</h3>
+        <h3>1. Upload a file</h3>
         <div className="cust-import-upload">
           <button type="button" className="btn" onClick={() => input.current?.click()}>
-            <Upload size={15} aria-hidden="true" /> {fileName ? "Choose another file" : "Choose CSV file"}
+            <Upload size={15} aria-hidden="true" /> {fileName ? "Choose another file" : "Choose a file"}
           </button>
           {fileName && (
             <span className="muted">
@@ -169,7 +179,7 @@ export function CsvImportPage({ config }: { config: CsvImportConfig }) {
           <input
             ref={input}
             type="file"
-            accept=".csv,text/csv"
+            accept=".xlsx,.csv,text/csv"
             hidden
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -204,12 +214,23 @@ export function CsvImportPage({ config }: { config: CsvImportConfig }) {
               </div>
             ))}
           </div>
-          {!mappedName && <p className="text-negative small">Match a column to Display name to continue.</p>}
+          {FIELDS.some((f) => f.date) && (
+            <div className="cust-map">
+              <div className="cust-map-row">
+                <span className="cust-map-src">
+                  <strong>How dates are written</strong>
+                  <span className="sub">Check this against your file</span>
+                </span>
+                <Select aria-label="How dates are written" value={dateFormat} searchable={false} onChange={(v) => { setResult(null); setDateFormat(v as DateOrder); }} options={DATE_ORDERS} />
+              </div>
+            </div>
+          )}
+          {!ready && <p className="text-negative small">Match a column to {missing.join(", ")} to continue.</p>}
           <div className="cust-import-actions">
-            <button type="button" className="btn" disabled={!mappedName || busy} onClick={() => void send(true)}>
+            <button type="button" className="btn" disabled={!ready || busy} onClick={() => void send(true)}>
               {busy ? "Checking…" : "Check file"}
             </button>
-            <button type="button" className="btn btn-primary" disabled={!mappedName || busy || !result || result.succeeded === 0} onClick={() => void send(false)}>
+            <button type="button" className="btn btn-primary" disabled={!ready || busy || !result || result.succeeded === 0} onClick={() => void send(false)}>
               {result?.dryRun ? `Import ${plural(result.succeeded, noun)}` : "Import"}
             </button>
           </div>
@@ -238,7 +259,7 @@ export function CsvImportPage({ config }: { config: CsvImportConfig }) {
                     .filter((r) => !r.ok)
                     .map((r) => (
                       <tr key={r.row}>
-                        <td className="num">{r.row}</td>
+                        <td className="num">{lines[r.row - 1] ?? r.row}</td>
                         <td>{r.name || <span className="subtle">—</span>}</td>
                         <td className="text-negative">{r.error}</td>
                       </tr>
@@ -246,6 +267,11 @@ export function CsvImportPage({ config }: { config: CsvImportConfig }) {
                 </tbody>
               </table>
             </div>
+          )}
+          {config.serverReads && result.results.some((r) => r.error?.startsWith("Already imported")) && (
+            <label className="check">
+              <input type="checkbox" checked={again} onChange={(e) => { setAgain(e.target.checked); setResult(null); }} /> Import these again. Only do this if you voided or deleted the first ones.
+            </label>
           )}
           {result.dryRun && result.failed > 0 && <p className="muted small">Rows with problems are skipped. Fix them in the file and import again later.</p>}
           {imported && (

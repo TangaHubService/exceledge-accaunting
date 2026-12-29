@@ -128,6 +128,23 @@ export const signInSchema = yup.object({
   remember: yup.boolean().default(true),
 });
 
+const email = yup.string().trim().required("Enter your email address").email("Enter a valid email address");
+export const signUpSchema = yup.object({
+  name: yup.string().trim().min(2, "Enter your full name").required("Enter your full name"),
+  email,
+  phone: yup.string().trim().test("phone", "Enter a phone number, such as 0788 000 000", (v) => !v || /^\+?[\d\s-]{9,16}$/.test(v)),
+  password: yup.string().required("Choose a password").test("strong", "Use at least 8 characters, with a letter and a number", (p) => !p || (p.length >= 8 && /[A-Za-z]/.test(p) && /\d/.test(p))),
+  agree: yup.boolean().oneOf([true], "Agree to the terms to continue"),
+});
+export const signUpCodeSchema = yup.object({ code: yup.string().trim().matches(/^\d{6}$/, "Enter the 6-digit code from the email") });
+export const newBusinessSchema = yup.object({
+  name: yup.string().trim().min(2, "Enter the business name").required("Enter the business name"),
+  businessType: yup.string().required("Choose the kind of business"),
+  address: yup.string().trim().required("Enter the business address"),
+  phone: yup.string().trim().test("phone", "Enter a phone number, such as 0788 000 000", (v) => !v || /^\+?[\d\s-]{9,16}$/.test(v)),
+  email,
+});
+
 export type NewAccountValues = {
   name: string;
   code: string;

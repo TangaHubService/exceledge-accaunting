@@ -34,6 +34,29 @@ setupRouter.post("/open-items", requireCapability("setup:prepare"), requireCapab
   }
 });
 
+/** Called once, right after a business signs up from this app. */
+setupRouter.post("/start", requireCapability("setup:prepare"), async (req: AuthedRequest, res) => {
+  try {
+    const body = z
+      .object({ registeredName: z.string().trim().min(2, "Enter the business name").max(200), businessEmail: z.string().trim().email("Enter a valid email").optional(), telephone: z.string().trim().max(40).optional(), registeredAddress: z.string().trim().max(500).optional() })
+      .parse(req.body);
+    res.json({ success: true, data: await setup.startCompany(req.companyId!, body, actor(req)) });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e instanceof z.ZodError ? e.issues[0].message : (e as Error).message });
+  }
+});
+
+setupRouter.post("/recommended", requireCapability("setup:approve"), requireCapability("setup:activate"), async (req: AuthedRequest, res) => {
+  try {
+    const body = z
+      .object({ taxIdentificationNumber: z.string().trim().regex(/^\d{9}$/, "A TIN has 9 digits"), booksStart: z.string().regex(/^\d{4}-\d{2}-01$/, "Books start on the first day of a month") })
+      .parse(req.body);
+    res.json({ success: true, data: await setup.useRecommendedSetup(req.companyId!, body, actor(req)) });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e instanceof z.ZodError ? e.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") : (e as Error).message });
+  }
+});
+
 setupRouter.get("/dashboard", async (req: AuthedRequest, res) => {
   const data = await setup.getSetupDashboard(req.companyId!);
   res.json({ success: true, data });
@@ -46,7 +69,7 @@ setupRouter.get("/branches", async (req: AuthedRequest, res) => {
 setupRouter.post("/branches", requireCapability("setup:prepare"), async (req: AuthedRequest, res) => {
   try {
     const body = z
-      .object({ externalErpBranchId: z.string().trim().min(1).max(64), name: z.string().trim().min(1).max(120), code: z.string().trim().max(30).nullable().optional() })
+      .object({ externalErpBranchId: z.string().trim().max(64).optional(), name: z.string().trim().min(1).max(120), code: z.string().trim().max(30).nullable().optional() })
       .parse(req.body);
     res.status(201).json({ success: true, data: await branches.createBranch(req.companyId!, body, actor(req)) });
   } catch (e) {
@@ -118,6 +141,15 @@ setupRouter.put("/profile", requireCapability("setup:prepare"), async (req: Auth
       actor(req),
     );
     res.json({ success: true, data });
+  } catch (e) {
+    res.status(400).json({ success: false, error: (e as Error).message });
+  }
+});
+
+setupRouter.put("/logo", requireCapability("setup:prepare"), async (req: AuthedRequest, res) => {
+  try {
+    const { logo } = z.object({ logo: z.string().max(200_000, "The logo is too large").nullable() }).parse(req.body);
+    res.json({ success: true, data: await setup.saveLogo(req.companyId!, logo, actor(req)) });
   } catch (e) {
     res.status(400).json({ success: false, error: (e as Error).message });
   }
@@ -270,8 +302,9 @@ setupRouter.put("/inventory-settings", requireCapability("setup:prepare"), async
         valuationMethod: z
           .enum(["FIFO", "WEIGHTED_AVERAGE", "SPECIFIC_IDENTIFICATION"])
           .optional(),
+        stockOwner: z.enum(["ERP", "ACCOUNTING"]).optional(),
         automaticCogsPosting: z.boolean().optional(),
-        negativeInventoryPolicy: z.string().optional(),
+        negativeInventoryPolicy: z.enum(["PREVENT", "WARN", "ALLOW"]).optional(),
         adjustmentRequiresApproval: z.boolean().optional(),
         stockCountRequiresApproval: z.boolean().optional(),
       })

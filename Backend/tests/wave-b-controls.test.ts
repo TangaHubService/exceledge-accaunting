@@ -167,7 +167,7 @@ describe("Wave B controls", () => {
   it("rejects unknown or inactive dimensions", async () => {
     const unknown = await createJournal({ lines: lines(10, { costCentre: "NOPE" }) });
     expect(unknown.status).toBe(400);
-    expect(unknown.body.error).toMatch(/not an active cost centre/);
+    expect(unknown.body.error).toMatch(/not an active class/);
     const project = await request(app).post(`${books}/dimensions`).set(creator).send({ kind: "PROJECT", code: "OLD", name: "Old project" });
     expect((await request(app).patch(`${books}/dimensions/${project.body.data.id}`).set(creator).send({ isActive: false })).status).toBe(200);
     const inactive = await createJournal({ project: "OLD", lines: lines(10) });

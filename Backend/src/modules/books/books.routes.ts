@@ -1,3 +1,4 @@
+import { companyDims } from "../../lib/dimensions";
 import { type Response, Router } from "express";
 import multer from "multer";
 import { z } from "zod";
@@ -18,7 +19,7 @@ import * as risks from "./risk.service";
 import * as spread from "./spread.service";
 import * as signatures from "./signatures.service";
 import * as reportDocs from "./report-documents";
-import { exportFormat, queryDay, queryDims, sendReport } from "../../lib/report-export";
+import { exportFormat, queryDay, sendReport } from "../../lib/report-export";
 
 export const booksRouter = Router();
 booksRouter.use(authenticate, resolveCompany);
@@ -53,7 +54,7 @@ booksRouter.get("/trial-balance", requireCapability("report:view"), async (req: 
     const asOf = queryDay(req.query.to ?? req.query.asOf, "end", "to");
     const compareAsOf = queryDay(req.query.compareAsOf, "end", "compareAsOf");
     const from = queryDay(req.query.from, "start", "from");
-    const data = await books.getTrialBalance(req.companyId!, { mode: mode as (typeof TB_MODES)[number], asOf, compareAsOf, from, dims: queryDims(req.query) });
+    const data = await books.getTrialBalance(req.companyId!, { mode: mode as (typeof TB_MODES)[number], asOf, compareAsOf, from, dims: await companyDims(req.companyId!, req.query) });
     if (format) return await sendReport(res, await reportDocs.trialBalanceDocument(req.companyId!, data, asOf, compareAsOf), format);
     res.json({ success: true, data });
   } catch (e) {
@@ -817,6 +818,9 @@ booksRouter.post("/api-keys", requireCapability("platform:manage"), async (req: 
         rateLimitPerMinute: z.number().int().min(1).max(6000).optional(),
       })
       .parse(req.body);
+    // Nobody can hand out more than they have themselves.
+    const beyond = body.scopes?.find((s) => !can(req, s));
+    if (beyond) return res.status(403).json({ success: false, error: `You can't give a key access you don't have: ${beyond}` });
     const data = await books.issueApiKey(req.companyId!, { ...body, expiresAt: day(body.expiresAt) }, actor(req));
     res.status(201).json({ success: true, data });
   } catch (e) {

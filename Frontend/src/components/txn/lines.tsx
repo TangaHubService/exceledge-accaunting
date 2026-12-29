@@ -18,7 +18,7 @@ const fmt = (n: number) => (n ? amount(Math.round(n * 100) / 100, 2) : "");
 export type ProductLine = PartyFields & { date: string; product: string; sku: string; description: string; qty: string; rate: string; amount: string; tax: string; months: string; /** Set when the line charges a billable bill line on to the customer */ billableLineId?: string; /** Set when the line bills a time entry */ timeActivityId?: string };
 
 /** Expenses settings: the customer a bill line's cost is for, and "yes" when it can be charged on. */
-export type PartyFields = { customer?: string; billable?: string };
+export type PartyFields = { customer?: string; billable?: string; /** Class and project codes the line is reported under */ costCentre?: string; project?: string };
 
 export const emptyProductLine = (): ProductLine => ({ date: "", product: "", sku: "", description: "", qty: "", rate: "", amount: "", tax: "", months: "" });
 
@@ -109,6 +109,19 @@ export function productColumns(
   return cols;
 }
 
+/** A bundle opens into its items, each at its own price, so every item sells and leaves stock as itself. */
+export function openBundles(rows: ProductLine[], items: ProductItem[], options: SelectOption[], taxOptions?: SelectOption[]): ProductLine[] {
+  const bundleOf = (row: ProductLine) => items.find((i) => i.type === "BUNDLE" && `item:${i.id}` === row.product);
+  if (!rows.some(bundleOf)) return rows;
+  const pick = productColumns(options, items, { taxOptions }).find((c) => c.key === "product")!.onSet!;
+  return rows.flatMap((row) => {
+    const bundle = bundleOf(row);
+    if (!bundle?.components?.length) return [row];
+    const sets = num(row.qty) || 1;
+    return bundle.components.map((c) => pick({ ...row, sku: "", description: "", qty: String(Math.round(c.quantity * sets * 10_000) / 10_000), rate: "", amount: "", tax: "" }, `item:${c.itemId}`));
+  });
+}
+
 /** Yup schema for product lines; blank rows are skipped, at least one filled row is required. */
 export function productLinesSchema(opts: { requireProduct?: boolean; requireAccount?: boolean; qty?: boolean; items?: ProductItem[]; optional?: boolean } = {}) {
   const { requireProduct = false, requireAccount = false, qty = true, items, optional = false } = opts;
@@ -183,6 +196,8 @@ export function productLinesPayload(lines: ProductLine[], options: SelectOption[
       itemId: l.product.startsWith("item:") ? l.product.slice(5) : undefined,
       taxCode: l.tax || null,
       ...(num(l.months) > 1 ? { recognitionMonths: Math.round(num(l.months)), recognitionStart: l.date || undefined } : {}),
+      ...(l.costCentre ? { costCentre: l.costCentre } : {}),
+      ...(l.project ? { project: l.project } : {}),
       ...(l.billableLineId ? { billableLineId: l.billableLineId } : {}),
       ...(l.timeActivityId ? { timeActivityId: l.timeActivityId } : {}),
     };

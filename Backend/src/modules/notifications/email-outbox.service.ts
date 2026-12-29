@@ -1,5 +1,6 @@
 import { env } from "../../config/env";
 import { prisma } from "../../lib/prisma";
+import { isPracticeId } from "../../lib/practice";
 
 export const MAX_EMAIL_ATTEMPTS = 6;
 const TIMEOUT_MS = 15_000;
@@ -58,6 +59,12 @@ export async function deliverDueEmails(now = new Date(), send: EmailSender = sen
     });
     if (!claimed.count) continue;
     summary.attempted += 1;
+    // Practice alerts stay on screen: nobody should get an email about made-up books.
+    if (isPracticeId(row.company.externalErpOrganizationId)) {
+      await prisma.notificationEmail.update({ where: { id: row.id }, data: { status: "SKIPPED", lastError: "The practice company doesn't send emails" } });
+      summary.skipped += 1;
+      continue;
+    }
     const n = row.notification;
     const path = (n.entityType && ENTITY_PATHS[n.entityType]) || "/notifications";
     const attempts = row.attempts + 1;

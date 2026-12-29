@@ -1,6 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { env } from "../../config/env";
 import { prisma } from "../../lib/prisma";
+import { isPracticeId } from "../../lib/practice";
 import { writeAudit } from "../audit/audit.service";
+
+/** Marks a location created in this app rather than in Excel Edge. */
+const LOCAL_PREFIX = "local:";
 
 type Actor = { erpUserId?: number; erpRole?: string; meta?: { ipAddress?: string; userAgent?: string } };
 
@@ -19,13 +24,15 @@ export async function listBranches(companyId: string) {
   return branches.map((b) => ({ ...b, postings: (counts.get(b.id) ?? 0) + (counts.get(b.externalErpBranchId) ?? 0) }));
 }
 
-export async function createBranch(companyId: string, input: { externalErpBranchId: string; name: string; code?: string | null }, actor: Actor) {
-  const externalErpBranchId = input.externalErpBranchId.trim();
-  if (!externalErpBranchId) throw new Error("The Excel Edge branch id is required");
+export async function createBranch(companyId: string, input: { externalErpBranchId?: string; name: string; code?: string | null }, actor: Actor) {
+  // A location that isn't an Excel Edge branch gets an id of its own, which the sync leaves alone.
+  const externalErpBranchId = input.externalErpBranchId?.trim() || `${LOCAL_PREFIX}${randomUUID()}`;
+  const name = input.name.trim();
+  if (await prisma.companyBranch.count({ where: { companyId, isActive: true, name: { equals: name, mode: "insensitive" } } })) throw new Error(`${name} already exists`);
   if (await prisma.companyBranch.findUnique({ where: { companyId_externalErpBranchId: { companyId, externalErpBranchId } } })) {
     throw new Error(`Branch ${externalErpBranchId} is already set up`);
   }
-  const row = await prisma.companyBranch.create({ data: { companyId, externalErpBranchId, name: input.name.trim(), code: input.code?.trim() || null } });
+  const row = await prisma.companyBranch.create({ data: { companyId, externalErpBranchId, name, code: input.code?.trim() || null } });
   await audit(companyId, actor, "CREATE", row.id, { externalErpBranchId, name: row.name, code: row.code });
   return row;
 }
@@ -56,7 +63,7 @@ function erpBranchActive(b: ErpBranch) {
  */
 export async function syncBranchesFromErp(companyId: string, bearerToken: string, actor: Actor) {
   const company = await prisma.company.findUniqueOrThrow({ where: { id: companyId } });
-  if (!company.externalErpOrganizationId) throw new Error("This company is not linked to an Excel Edge organization");
+  if (!company.externalErpOrganizationId || isPracticeId(company.externalErpOrganizationId)) throw new Error("This company is not linked to an Excel Edge organization");
   const res = await fetch(`${env.erpApiUrl}/branches/${company.externalErpOrganizationId}?includeInactive=true`, {
     headers: { Authorization: `Bearer ${bearerToken}` },
     signal: AbortSignal.timeout(15_000),
@@ -83,7 +90,7 @@ export async function syncBranchesFromErp(companyId: string, bearerToken: string
       else summary.updated += 1;
     } else summary.unchanged += 1;
   }
-  const missing = await prisma.companyBranch.findMany({ where: { companyId, isActive: true, externalErpBranchId: { notIn: [...seen] } } });
+  const missing = await prisma.companyBranch.findMany({ where: { companyId, isActive: true, externalErpBranchId: { notIn: [...seen] }, NOT: { externalErpBranchId: { startsWith: LOCAL_PREFIX } } } });
   if (missing.length) {
     await prisma.companyBranch.updateMany({ where: { id: { in: missing.map((m) => m.id) } }, data: { isActive: false } });
     summary.deactivated += missing.length;

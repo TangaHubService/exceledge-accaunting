@@ -175,7 +175,7 @@ export async function assertDimensions(
       },
     });
     for (const code of costCentres) {
-      if (!found.some((d) => d.kind === "COST_CENTRE" && d.code === code)) throw new Error(`Cost centre ${code} is not an active cost centre`);
+      if (!found.some((d) => d.kind === "COST_CENTRE" && d.code === code)) throw new Error(`Class ${code} is not an active class`);
     }
     for (const code of projects) {
       if (!found.some((d) => d.kind === "PROJECT" && d.code === code)) throw new Error(`Project ${code} is not an active project`);

@@ -40,6 +40,14 @@ export const env = {
   documentStorageDriver: (process.env.DOCUMENT_STORAGE ?? "local").toLowerCase() === "s3" ? ("s3" as const) : ("local" as const),
   /** 32 random bytes in base64; employees' pay, bank and identity details are encrypted with it. Losing it loses them. */
   fieldEncryptionKey: process.env.FIELD_ENCRYPTION_KEY ?? "",
+  /** Paypack (mobile money). Each company connects its own merchant account; only the address is set here. */
+  paypackUrl: (process.env.PAYPACK_API_URL || "https://payments.paypack.rw/api").replace(/\/$/, ""),
+  /** Turns on receipt reading and the assistant for companies that choose them. */
+  anthropicApiKey: process.env.ANTHROPIC_API_KEY ?? "",
+  anthropicUrl: (process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com").replace(/\/$/, ""),
+  aiModel: process.env.AI_MODEL || "claude-opus-5-6",
+  /** AI requests a company can make in a day, since each one is paid for. */
+  aiDailyLimit: Number(process.env.AI_DAILY_LIMIT || 100),
   /** Where `npm run backup` writes; the API also takes a daily backup when it is set. */
   backupDir: process.env.BACKUP_DIR ?? "",
   backupKeep: Number(process.env.BACKUP_KEEP ?? 14),

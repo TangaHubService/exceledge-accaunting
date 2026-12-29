@@ -1,9 +1,6 @@
 import {
   Check,
   ChevronDown,
-  ExternalLink,
-  List,
-  Maximize2,
   Printer,
   Search,
   X,
@@ -37,10 +34,14 @@ const FORM_OF: Partial<Record<TxnKind, string>> = { cheque: FORMS.Cheque, transf
 
 const intervalText = (t: RecurringTemplate) => (t.mode === "UNSCHEDULED" ? "Unscheduled" : `Every ${t.every > 1 ? `${t.every} ${UNIT[t.interval]}s` : UNIT[t.interval]}`);
 
-export function RecurringTxnTypes() {
+const SALES_KINDS: TxnKind[] = ["invoice", "sales-receipt", "credit-note", "refund-receipt", "delayed-charge", "delayed-credit"];
+const SALES_TYPES = ["Invoice", "Sales Receipt", "Credit Note", "Refund", "Non-Posting Charge", "Non-Posting Credit"];
+
+/** `sales` keeps to what is charged to customers, for the Sales menu. */
+export function RecurringTxnTypes({ sales = false }: { sales?: boolean }) {
   const { toast } = useFeedback();
   const [modalOpen, setModalOpen] = useState(false);
-  const [selectedType, setSelectedType] = useState("Bill");
+  const [selectedType, setSelectedType] = useState(sales ? "Invoice" : "Bill");
   const [typeDropdownOpen, setTypeDropdownOpen] = useState(false);
   const [searchFilter, setSearchFilter] = useState("");
 
@@ -49,8 +50,8 @@ export function RecurringTxnTypes() {
   const res = useResource<RecurringTemplate[]>("/api/v1/recurring");
   const [remindersOnly, setRemindersOnly] = useState(false);
   const rows = useMemo(
-    () => (res.data ?? []).filter((t) => (!remindersOnly || t.mode === "REMINDER") && t.name.toLowerCase().includes(searchFilter.trim().toLowerCase())),
-    [res.data, remindersOnly, searchFilter],
+    () => (res.data ?? []).filter((t) => (!sales || SALES_KINDS.includes(t.kind)) && (!remindersOnly || t.mode === "REMINDER") && t.name.toLowerCase().includes(searchFilter.trim().toLowerCase())),
+    [res.data, remindersOnly, searchFilter, sales],
   );
   const perPage = 25;
   const [page, setPage] = useState(0);
@@ -82,8 +83,8 @@ export function RecurringTxnTypes() {
   };
   const toggle = (t: RecurringTemplate) =>
     run(async () => {
-      const { kind, mode, name, interval, every, startDate, endDate, daysInAdvance, partyName, amount: total, payload } = t;
-      await api(`/api/v1/recurring/${t.id}`, { method: "PUT", body: JSON.stringify({ kind, mode, name, interval, every, startDate, endDate, daysInAdvance, partyName, amount: total, payload, isActive: !t.isActive }) });
+      const { kind, mode, name, interval, every, startDate, endDate, daysInAdvance, partyName, amount: total, payload, autoSend } = t;
+      await api(`/api/v1/recurring/${t.id}`, { method: "PUT", body: JSON.stringify({ kind, mode, name, interval, every, startDate, endDate, daysInAdvance, partyName, amount: total, payload, autoSend, isActive: !t.isActive }) });
       return t.isActive ? `${t.name} paused` : `${t.name} resumed`;
     });
   const remove = (t: RecurringTemplate) =>
@@ -95,60 +96,10 @@ export function RecurringTxnTypes() {
 
   return (
     <div className="ee-rec-container">
-      {/* Top breadcrumb & quick links matching mockup 63 & 64 */}
-      <div className="ee-rec-top-bar">
-        <div style={{ fontSize: "var(--fs-md)", color: "#64748b" }}>
-          <span>Accounting</span>
-          <span style={{ margin: "0 6px" }}>/</span>
-          <span style={{ color: "#0c1c38", fontWeight: 500 }}>Recurring transactions</span>
-        </div>
-
-        <div className="ee-rec-top-actions">
-          <a
-            href="/lists"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate("/lists");
-            }}
-            className="ee-rec-top-link"
-          >
-            <List size={15} />
-            <span>All lists</span>
-          </a>
-
-
-          <button
-            type="button"
-            className="ee-icon-btn"
-            style={{ padding: 2 }}
-            onClick={() => window.open(window.location.href, "_blank")}
-            title="Open in new window"
-          >
-            <ExternalLink size={15} />
-          </button>
-
-          <button
-            type="button"
-            className="ee-icon-btn"
-            style={{ padding: 2 }}
-            onClick={() => {
-              if (!document.fullscreenElement) {
-                document.documentElement.requestFullscreen().catch(() => {});
-              } else {
-                document.exitFullscreen().catch(() => {});
-              }
-            }}
-            title="Fullscreen"
-          >
-            <Maximize2 size={15} />
-          </button>
-        </div>
-      </div>
-
       {/* Header row */}
       <div className="ee-rec-header-row">
         <h1 className="ee-lists-title" style={{ margin: 0 }}>
-          Recurring transactions
+          {sales ? "Recurring invoices" : "Recurring entries"}
         </h1>
 
         <div className="ee-rec-header-actions">
@@ -197,9 +148,8 @@ export function RecurringTxnTypes() {
         </div>
       </div>
 
-      {/* Table matching mockup 63 & 64 */}
-      <div className="ee-mockup-table-wrap">
-        <table className="ee-mockup-table">
+      <div className="ee-list-table-wrap">
+        <table className="ee-list-table">
           <thead>
             <tr>
               <th style={{ width: "20%" }}>
@@ -223,6 +173,7 @@ export function RecurringTxnTypes() {
                 <td>
                   {t.name}
                   {t.isActive ? null : <span className="muted small"> · Paused</span>}
+                  {t.autoSend ? <div className="muted small">Emailed to the customer</div> : null}
                   {t.lastError ? <div className="text-negative small">{t.lastError}</div> : null}
                 </td>
                 <td>{TXN_LABELS[t.kind]}</td>
@@ -263,7 +214,6 @@ export function RecurringTxnTypes() {
         </div>
       </div>
 
-      {/* Modal dialog matching mockups 63 & 64 */}
       {modalOpen && (
         <div className="ee-modal-backdrop" onClick={() => setModalOpen(false)}>
           <div
@@ -306,7 +256,7 @@ export function RecurringTxnTypes() {
 
               {typeDropdownOpen && (
                 <div className="ee-modal-dropdown-list">
-                  {TRANSACTION_TYPES.map((t) => (
+                  {(sales ? SALES_TYPES : TRANSACTION_TYPES).map((t) => (
                     <div
                       key={t}
                       className={`ee-modal-dropdown-item ${t === selectedType ? "selected" : ""}`}

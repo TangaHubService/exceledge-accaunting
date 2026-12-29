@@ -7,6 +7,7 @@ import { Select } from "../components/Select";
 import { Badge, Drawer, EmptyState, Field, Loadable, type Tone } from "../components/ui";
 import { useCompany } from "../lib/company";
 import { amount, date, dateTime, humanize, isoDay, plural } from "../lib/format";
+import { useUserNames } from "../lib/people";
 import { Link, useLocation } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 
@@ -434,7 +435,15 @@ const SCOPE_OPTIONS = [
   { value: "gl:view", label: "General ledger" },
   { value: "ar:view", label: "Receivables" },
   { value: "ap:view", label: "Payables" },
+  { value: "expense:view", label: "Expenses" },
 ];
+/** Each also gives reading of the same records. */
+const WRITE_OPTIONS = [
+  { value: "ar:manage", label: "Sales", hint: "Add customers, invoices, payments received and credit notes" },
+  { value: "ap:manage", label: "Purchases", hint: "Add suppliers and bills" },
+  { value: "expense:manage", label: "Expenses", hint: "Add expenses as drafts, for a person to post" },
+];
+const scopeLabel = (s: string) => WRITE_OPTIONS.find((o) => o.value === s)?.label.concat(" (can add)") ?? SCOPE_OPTIONS.find((o) => o.value === s)?.label ?? s;
 
 export function ApiKeysPanel() {
   const { api } = useSession();
@@ -466,7 +475,7 @@ export function ApiKeysPanel() {
         </button>
       </div>
       <p className="muted" style={{ margin: "4px 0 12px" }}>
-        Keys give read-only access to reports and ledgers. Send one as the <code>X-API-Key</code> header. Calls over the per-minute limit are refused with 429.
+        Keys let another system read your books and, if you allow it, add records. A key can never void, approve, pay or change settings. Send it as the <code>X-API-Key</code> header. Calls over the per-minute limit are refused with 429.
       </p>
       {newKey && (
         <div className="notice info" style={{ marginBottom: 12 }}>
@@ -496,7 +505,7 @@ export function ApiKeysPanel() {
                       {k.name}
                       <span className="sub mono">{k.prefix}…</span>
                     </td>
-                    <td>{k.scopes.map((s) => SCOPE_OPTIONS.find((o) => o.value === s)?.label ?? s).join(", ")}</td>
+                    <td>{k.scopes.map(scopeLabel).join(", ")}</td>
                     <td className="num">{k.rateLimitPerMinute}</td>
                     <td className="num">{k.requestsLast24h}</td>
                     <td>
@@ -555,15 +564,17 @@ export function ApiKeysPanel() {
 }
 
 function ApiKeyForm({ onClose, onIssued }: { onClose: () => void; onIssued: (k: { name: string; token: string }) => void }) {
-  const { api } = useSession();
+  const { api, can } = useSession();
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<string[]>(["report:view"]);
   const [limit, setLimit] = useState("120");
   const [expiresAt, setExpiresAt] = useState("");
   const { busy, error, run } = useSubmit();
+  const toggle = (value: string, on: boolean) => setScopes(on ? [...scopes, value] : scopes.filter((s) => s !== value));
   function submit(e: FormEvent) {
     e.preventDefault();
     void run(async () => {
+      if (!scopes.length) throw new Error("Choose what the key can do");
       const k = await api<{ name: string; token: string }>("/api/v1/books/api-keys", {
         method: "POST",
         body: JSON.stringify({ name: name.trim(), scopes, rateLimitPerMinute: Number(limit), expiresAt: expiresAt || undefined }),
@@ -579,12 +590,22 @@ function ApiKeyForm({ onClose, onIssued }: { onClose: () => void; onIssued: (k: 
         <Field label="Name" required className="span-2">
           <input className="input" required value={name} onChange={(e) => setName(e.target.value)} placeholder="BI dashboard" />
         </Field>
-        <Field label="Access" className="span-2">
+        <Field label="Can read" className="span-2">
           <div>
-            {SCOPE_OPTIONS.map((o) => (
+            {SCOPE_OPTIONS.filter((o) => can(o.value as Parameters<typeof can>[0])).map((o) => (
               <label key={o.value} className="check" style={{ marginRight: 16 }}>
-                <input type="checkbox" checked={scopes.includes(o.value)} onChange={(e) => setScopes(e.target.checked ? [...scopes, o.value] : scopes.filter((s) => s !== o.value))} />
+                <input type="checkbox" checked={scopes.includes(o.value)} onChange={(e) => toggle(o.value, e.target.checked)} />
                 {o.label}
+              </label>
+            ))}
+          </div>
+        </Field>
+        <Field label="Can add records" className="span-2" hint="Leave these off unless the other system must add to your books.">
+          <div>
+            {WRITE_OPTIONS.filter((o) => can(o.value as Parameters<typeof can>[0])).map((o) => (
+              <label key={o.value} className="check write-scope">
+                <input type="checkbox" checked={scopes.includes(o.value)} onChange={(e) => toggle(o.value, e.target.checked)} />
+                <span>{o.label}<small className="muted">{o.hint}</small></span>
               </label>
             ))}
           </div>
@@ -651,7 +672,13 @@ function UsageDrawer({ apiKey, onClose }: { apiKey: ApiKey; onClose: () => void 
 type Webhook = { id: string; url: string; events: string[]; isActive: boolean; description: string | null; createdAt: string };
 type Delivery = { id: string; event: string; status: string; attempts: number; responseStatus: number | null; lastError: string | null; createdAt: string; deliveredAt: string | null; nextAttemptAt: string };
 
-const EVENT_LABEL: Record<string, string> = { "posting.failed": "Posting failed", "period.closed": "Period closed", "period.reopened": "Period reopened" };
+const EVENT_LABEL: Record<string, string> = {
+  "customer.created": "Customer added", "supplier.created": "Supplier added",
+  "invoice.created": "Invoice created", "invoice.updated": "Invoice corrected", "invoice.voided": "Invoice voided",
+  "payment.received": "Payment received", "payment.reversed": "Payment reversed", "credit_note.created": "Credit note created",
+  "bill.created": "Bill posted", "bill.voided": "Bill voided", "bill_payment.created": "Bill paid", "bill_payment.reversed": "Bill payment reversed",
+  "expense.posted": "Expense posted", "expense.reversed": "Expense reversed",
+  "posting.failed": "Posting failed", "period.closed": "Period closed", "period.reopened": "Period reopened" };
 const DELIVERY_TONE: Record<string, Tone> = { DELIVERED: "positive", PENDING: "warning", FAILED: "negative" };
 
 export function WebhooksPanel() {
@@ -682,7 +709,7 @@ export function WebhooksPanel() {
         </button>
       </div>
       <p className="muted" style={{ margin: "4px 0 12px" }}>
-        Tell another system when a posting fails or a period is closed or reopened. Each delivery is signed with the webhook's secret in the <code>X-Exceledge-Signature</code> header and retried for about a day if it fails.
+        Tell another system when something happens in your books, such as a new invoice or a payment. The message carries the record's id, not its contents. Each delivery is signed with the webhook's secret in the <code>X-Exceledge-Signature</code> header and retried for about a day if it fails.
       </p>
       {secret && (
         <div className="notice info" style={{ marginBottom: 12 }}>
@@ -1135,6 +1162,7 @@ function RiskForm({ risk, controls, onClose, onSaved }: { risk?: Risk; controls:
 }
 
 export function ControlTestsDrawer({ control, onClose, onChanged }: { control: ControlWithTests; onClose: () => void; onChanged: () => void }) {
+  const who = useUserNames();
   const { can, api } = useSession();
   const tests = useResource<ControlTest[]>(`/api/v1/books/controls/${control.id}/tests`);
   const [form, setForm] = useState({ testedAt: isoDay(), result: "PASS", sampleSize: "", notes: "" });
@@ -1206,7 +1234,7 @@ export function ControlTestsDrawer({ control, onClose, onChanged }: { control: C
                   <tr key={t.id}>
                     <td className="nowrap">
                       {date(t.testedAt)}
-                      <span className="sub">User #{t.testedByErpUserId}</span>
+                      <span className="sub">{who(t.testedByErpUserId)}</span>
                     </td>
                     <td>
                       <Badge tone={t.result === "PASS" ? "positive" : "negative"}>{t.result === "PASS" ? "Passed" : "Failed"}</Badge>

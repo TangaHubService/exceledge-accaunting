@@ -1,3 +1,4 @@
+import { NextYearNotice, useGettingStarted } from "../components/GettingStarted";
 import { Plus } from "lucide-react";
 import { type FormEvent, Fragment, useMemo, useState } from "react";
 import { useFeedback } from "../components/feedback";
@@ -5,7 +6,8 @@ import { Footer, FormError, MoneyInput, parseAmount, useSubmit } from "../compon
 import { Select } from "../components/Select";
 import { Badge, Drawer, EmptyState, Field, Loadable, PageHeader, type Tone } from "../components/ui";
 import { useCompany } from "../lib/company";
-import { amount, calendarDate, date, dateTime, humanize } from "../lib/format";
+import { amount, calendarDate, date, dateTime, humanize, isoDay } from "../lib/format";
+import { useUserNames } from "../lib/people";
 import { Link } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 import { ApiKeysPanel, AssistantPanel, type ControlWithTests, ControlTestsDrawer, EmailSettingsPanel, ForecastPanel, KpiPanel, RiskRegister, WebhooksPanel } from "./Insights";
@@ -51,12 +53,12 @@ const PERIOD_TONE: Record<string, Tone> = { OPEN: "positive", REOPENED: "warning
 const ITEM_TONE: Record<CloseItemStatus, Tone> = { DONE: "positive", FAILING: "negative", NOT_APPLICABLE: "neutral", OVERRIDDEN: "warning" };
 const ITEM_STATUS: Record<CloseItemStatus, string> = { DONE: "Done", FAILING: "Not done", NOT_APPLICABLE: "Not applicable", OVERRIDDEN: "Accepted" };
 const CLOSE_TONE: Record<string, Tone> = { PENDING_APPROVAL: "warning", CLOSED: "positive", REOPENED: "info", REJECTED: "negative" };
-const userLabel = (id: number | null | undefined) => (id ? `User #${id}` : "—");
 
 export function PeriodClose() {
   const { can } = useSession();
   const years = useResource<Year[]>("/api/v1/books/periods");
   const history = useResource<CloseHistoryRow[]>("/api/v1/books/close/history");
+  const started = useGettingStarted();
   const [reviewing, setReviewing] = useState<Period | null>(null);
   const [reopening, setReopening] = useState<Period | null>(null);
   const reload = () => {
@@ -69,6 +71,13 @@ export function PeriodClose() {
       <PageHeader
         title="Period close"
         description="Work through the checklist for a month, then close it. Closing the last month of the year moves profit to retained earnings."
+      />
+      <NextYearNotice
+        ending={started.data?.yearEnding}
+        onCreated={() => {
+          started.reload();
+          reload();
+        }}
       />
       <Loadable resource={years}>
         {(rows) =>
@@ -147,6 +156,7 @@ export function PeriodClose() {
 }
 
 function CloseHistory({ history }: { history: { data?: CloseHistoryRow[]; error?: string; loading: boolean; reload: () => void } }) {
+  const who = useUserNames();
   return (
     <Loadable resource={history}>
       {(rows) => (
@@ -186,13 +196,13 @@ function CloseHistory({ history }: { history: { data?: CloseHistoryRow[]; error?
                         <Badge tone={CLOSE_TONE[r.status] ?? "neutral"}>{humanize(r.status)}</Badge>
                       </td>
                       <td>
-                        {userLabel(r.requestedByErpUserId)}
+                        {who(r.requestedByErpUserId)}
                         <span className="sub">{dateTime(r.requestedAt)}</span>
                       </td>
                       <td>
                         {r.approvalRequestId ? (
                           <>
-                            <Link to={`/approvals?id=${r.approvalRequestId}`}>{r.decidedAt ? userLabel(r.decidedByErpUserId) : "Waiting"}</Link>
+                            <Link to={`/approvals?id=${r.approvalRequestId}`}>{r.decidedAt ? who(r.decidedByErpUserId) : "Waiting"}</Link>
                             {r.decidedAt && <span className="sub">{dateTime(r.decidedAt)}</span>}
                             {r.decisionNote && <span className="sub">{r.decisionNote}</span>}
                           </>
@@ -204,7 +214,7 @@ function CloseHistory({ history }: { history: { data?: CloseHistoryRow[]; error?
                       <td>
                         {r.reopenedAt ? (
                           <>
-                            {userLabel(r.reopenedByErpUserId)}
+                            {who(r.reopenedByErpUserId)}
                             <span className="sub">{dateTime(r.reopenedAt)}</span>
                             {r.reopenReason && <span className="sub">{r.reopenReason}</span>}
                           </>
@@ -236,6 +246,7 @@ function CloseHistory({ history }: { history: { data?: CloseHistoryRow[]; error?
 }
 
 function CloseDrawer({ period, onClose, onChanged, onDone }: { period: Period; onClose: () => void; onChanged: () => void; onDone: () => void }) {
+  const who = useUserNames();
   const { api, can } = useSession();
   const { confirm, toast } = useFeedback();
   const check = useResource<Checklist>(`/api/v1/books/close/checklist?periodId=${period.id}`);
@@ -314,7 +325,7 @@ function CloseDrawer({ period, onClose, onChanged, onDone }: { period: Period; o
           <>
             <div className={`notice ${pending ? "info" : c.canClose ? "info" : "error"}`} role="status">
               {pending
-                ? `Close requested by ${userLabel(pending.requestedByErpUserId)} on ${dateTime(pending.requestedAt)}; waiting for approval.`
+                ? `Close requested by ${who(pending.requestedByErpUserId)} on ${dateTime(pending.requestedAt)}; waiting for approval.`
                 : c.canClose
                   ? c.approvalRequired
                     ? "Everything is in place. Closing needs a second person's approval."
@@ -346,7 +357,7 @@ function CloseDrawer({ period, onClose, onChanged, onDone }: { period: Period; o
                         <span className="sub">{i.detail}</span>
                         {i.override && (
                           <span className="sub">
-                            Accepted by {userLabel(i.override.erpUserId)} on {dateTime(i.override.at)}: {i.override.note}
+                            Accepted by {who(i.override.erpUserId)} on {dateTime(i.override.at)}: {i.override.note}
                           </span>
                         )}
                       </td>
@@ -591,7 +602,7 @@ export function Currencies() {
 function RateForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const { api } = useSession();
   const { currency: functional } = useCompany();
-  const [form, setForm] = useState({ currency: "USD", rateDate: new Date().toISOString().slice(0, 10), rate: "", source: "BNR" });
+  const [form, setForm] = useState({ currency: "USD", rateDate: isoDay(), rate: "", source: "BNR" });
   const { busy, error, setError, run } = useSubmit(onSaved);
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -631,6 +642,7 @@ type Approval = { id: string; entityType: string; entityId: string; amount: stri
 const CONTROL_TONE: Record<string, Tone> = { EFFECTIVE: "positive", DEFICIENT: "negative", OPEN: "warning" };
 
 export function Controls() {
+  const who = useUserNames();
   const { can, api } = useSession();
   const { toast } = useFeedback();
   const controls = useResource<ControlWithTests[]>("/api/v1/books/controls");
@@ -752,7 +764,7 @@ export function Controls() {
                     <tr key={a.id}>
                       <td className="nowrap">
                         {dateTime(a.createdAt)}
-                        {a.requestedByErpUserId && <span className="sub">User #{a.requestedByErpUserId}</span>}
+                        {a.requestedByErpUserId && <span className="sub">{who(a.requestedByErpUserId)}</span>}
                       </td>
                       <td>
                         {humanize(a.entityType)} {a.entityId}

@@ -11,6 +11,9 @@ export interface DocumentLineInput {
   /** The unit price and discount already include tax. */
   taxInclusive?: boolean;
   itemId?: string | null;
+  /** Class and project the line's income or cost belongs to */
+  costCentre?: string | null;
+  project?: string | null;
 }
 
 export interface TaxCodeRate {
@@ -34,6 +37,8 @@ export interface ComputedDocumentLine {
   tax: number;
   accountId: string | null;
   itemId?: string | null;
+  costCentre?: string | null;
+  project?: string | null;
   taxAccountId: string | null;
 }
 
@@ -93,6 +98,8 @@ export function computeDocumentLines(lines: DocumentLineInput[], taxCodes: TaxCo
       tax,
       accountId: line.accountId || null,
       itemId: line.itemId || null,
+      costCentre: line.costCentre?.trim() || null,
+      project: line.project?.trim() || null,
       taxAccountId,
     };
   });
@@ -106,6 +113,20 @@ function grouped(entries: Array<{ accountId: string; amount: number }>) {
   const map = new Map<string, number>();
   for (const e of entries) if (e.amount) map.set(e.accountId, round((map.get(e.accountId) ?? 0) + e.amount));
   return [...map.entries()].filter(([, amount]) => amount !== 0);
+}
+
+/** Income or cost per account, class and project, so each keeps its own ledger line. */
+function groupedByTag(lines: ComputedDocumentLine[], accountOf: (l: ComputedDocumentLine) => string) {
+  const map = new Map<string, { accountId: string; amount: number; costCentre?: string; project?: string }>();
+  for (const l of lines) {
+    const accountId = accountOf(l);
+    if (!l.net) continue;
+    const key = JSON.stringify([accountId, l.costCentre ?? "", l.project ?? ""]);
+    const row = map.get(key) ?? { accountId, amount: 0, ...(l.costCentre ? { costCentre: l.costCentre } : {}), ...(l.project ? { project: l.project } : {}) };
+    row.amount = round(row.amount + l.net);
+    map.set(key, row);
+  }
+  return [...map.values()].filter((r) => r.amount !== 0);
 }
 
 function balanced(lines: JournalLineDraft[]) {
@@ -123,13 +144,11 @@ export function buildLinedInvoiceJournal(
   const ar = input.arAccountId || defaults.accountsReceivableId;
   if (!ar) throw new Error("Accounts receivable account is not configured");
   const fallbackRevenue = input.salesAccountId || defaults.salesRevenueId;
-  const revenue = grouped(
-    input.lines.map((l) => {
-      const accountId = l.accountId || fallbackRevenue;
-      if (!accountId) throw new Error("Sales revenue account is not configured");
-      return { accountId, amount: l.net };
-    }),
-  );
+  const revenue = groupedByTag(input.lines, (l) => {
+    const accountId = l.accountId || fallbackRevenue;
+    if (!accountId) throw new Error("Sales revenue account is not configured");
+    return accountId;
+  });
   const taxes = grouped(
     input.lines.map((l) => {
       const accountId = l.taxAccountId || defaults.outputTaxPayableId;
@@ -140,7 +159,7 @@ export function buildLinedInvoiceJournal(
   const total = round(input.lines.reduce((s, l) => s + l.net + l.tax, 0));
   return balanced([
     { accountId: ar, description: "Accounts receivable", debit: total, credit: 0 },
-    ...revenue.map(([accountId, amount]) => ({ accountId, description: "Sales", debit: amount < 0 ? -amount : 0, credit: amount > 0 ? amount : 0 })),
+    ...revenue.map(({ amount, ...tag }) => ({ ...tag, description: "Sales", debit: amount < 0 ? -amount : 0, credit: amount > 0 ? amount : 0 })),
     ...taxes.map(([accountId, amount]) => ({ accountId, description: "Output VAT", debit: 0, credit: amount })),
   ]);
 }
@@ -153,13 +172,11 @@ export function buildLinedBillJournal(
   const ap = input.apAccountId || defaults.accountsPayableId;
   if (!ap) throw new Error("Accounts payable account is not configured");
   const fallbackExpense = input.expenseAccountId || defaults.purchasesId;
-  const expenses = grouped(
-    input.lines.map((l) => {
-      const accountId = l.accountId || fallbackExpense;
-      if (!accountId) throw new Error("Purchases account is not configured");
-      return { accountId, amount: l.net };
-    }),
-  );
+  const expenses = groupedByTag(input.lines, (l) => {
+    const accountId = l.accountId || fallbackExpense;
+    if (!accountId) throw new Error("Purchases account is not configured");
+    return accountId;
+  });
   const taxes = grouped(
     input.lines.map((l) => {
       const accountId = l.taxAccountId || defaults.inputTaxReceivableId;
@@ -169,7 +186,7 @@ export function buildLinedBillJournal(
   );
   const total = round(input.lines.reduce((s, l) => s + l.net + l.tax, 0));
   return balanced([
-    ...expenses.map(([accountId, amount]) => ({ accountId, description: "Purchases / expense", debit: amount > 0 ? amount : 0, credit: amount < 0 ? -amount : 0 })),
+    ...expenses.map(({ amount, ...tag }) => ({ ...tag, description: "Purchases / expense", debit: amount > 0 ? amount : 0, credit: amount < 0 ? -amount : 0 })),
     ...taxes.map(([accountId, amount]) => ({ accountId, description: "Input VAT", debit: amount, credit: 0 })),
     { accountId: ap, description: "Accounts payable", debit: 0, credit: total },
   ]);

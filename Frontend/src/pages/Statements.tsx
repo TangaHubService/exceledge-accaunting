@@ -26,7 +26,7 @@ type EquityStatement = {
   reconciles: boolean;
 };
 
-type StatementPack = {
+export type StatementPack = {
   from: string;
   to: string;
   financialYear: { name: string; start: string; end: string };
@@ -53,7 +53,17 @@ const percent = (n: number | null) => (n == null ? "—" : `${amount(n * 100, 1)
 const ratio = (n: number | null) => (n == null ? "—" : amount(n, 2));
 const cell = (n: number) => (Math.abs(n) > 0.005 ? amount(n) : "–");
 
-function Lines({ title, rows }: { title: string; rows: Line[] }) {
+/** An amount that opens the account's entries for the dates it adds up. A balance adds up everything to its date. */
+function Amount({ line, value, from, to }: { line: Line; value: number; from?: string; to: string }) {
+  if (!line.accountId || Math.abs(value) <= 0.005) return <>{cell(value)}</>;
+  return (
+    <Link className="amount-link" to={`/ledger?account=${line.accountId}${from ? `&from=${from.slice(0, 10)}` : ""}&to=${to.slice(0, 10)}`}>
+      {cell(value)}
+    </Link>
+  );
+}
+
+function Lines({ title, rows, pack, balance }: { title: string; rows: Line[]; pack: { from: string; to: string; comparative: { from: string; to: string } }; balance?: boolean }) {
   return (
     <>
       <tr className="group-row">
@@ -71,8 +81,8 @@ function Lines({ title, rows }: { title: string; rows: Line[] }) {
           <tr key={r.code + r.name}>
             <td className="mono muted">{r.code}</td>
             <td>{r.accountId ? <Link to={`/ledger?account=${r.accountId}`}>{r.name}</Link> : r.name}</td>
-            <td className="num">{cell(r.amount)}</td>
-            <td className="num muted">{cell(r.comparative)}</td>
+            <td className="num"><Amount line={r} value={r.amount} from={balance ? undefined : pack.from} to={pack.to} /></td>
+            <td className="num muted"><Amount line={r} value={r.comparative} from={balance ? undefined : pack.comparative.from} to={pack.comparative.to} /></td>
           </tr>
         ))
       )}
@@ -164,7 +174,7 @@ export function Statements() {
         description="Profit for the period, financial position, changes in equity, cash flow and notes from posted journals, with comparatives."
         actions={
           <>
-            <ExportButtons path={`/api/v1/books/statements?${params}&statement=${tab}`} filename={`${tab}-${to}`} />
+            <ExportButtons path={`/api/v1/books/statements?${params}&statement=${tab}`} filename={`${tab}-${to}`} schedule={({ income: "profit-and-loss", position: "balance-sheet", cashflow: "cash-flow" } as Record<string, string>)[tab] ?? "financial-statements"} />
             <button type="button" className="btn" onClick={() => window.print()}>
               <Printer size={16} aria-hidden="true" />
               Print
@@ -227,12 +237,12 @@ export function Statements() {
                   <table className="table">
                     <Head current={range} prior={priorRange} />
                     <tbody>
-                      <Lines title="Revenue and other income" rows={d.income.revenue} />
+                      <Lines title="Revenue and other income" rows={d.income.revenue} pack={d} />
                       <Total label="Total revenue" value={d.income.totalRevenue} comparative={c.income.totalRevenue} />
-                      <Lines title="Cost of sales" rows={d.income.costOfSales} />
+                      <Lines title="Cost of sales" rows={d.income.costOfSales} pack={d} />
                       <Total label="Gross profit" value={d.income.grossProfit} comparative={c.income.grossProfit} />
-                      <Lines title="Operating expenses" rows={d.income.operatingExpenses} />
-                      {d.income.otherExpenses.length > 0 && <Lines title="Other expenses" rows={d.income.otherExpenses} />}
+                      <Lines title="Operating expenses" rows={d.income.operatingExpenses} pack={d} />
+                      {d.income.otherExpenses.length > 0 && <Lines title="Other expenses" rows={d.income.otherExpenses} pack={d} />}
                       <Total label="Total costs and expenses" value={d.income.totalExpenses} comparative={c.income.totalExpenses} />
                     </tbody>
                     <tfoot>
@@ -251,17 +261,17 @@ export function Statements() {
                     <table className="table">
                       <Head current={current} prior={prior} />
                       <tbody>
-                        <Lines title="Non-current assets" rows={d.position.nonCurrentAssets} />
+                        <Lines title="Non-current assets" rows={d.position.nonCurrentAssets} pack={d} balance />
                         <Total label="Total non-current assets" value={d.position.totals.nonCurrentAssets} comparative={c.position.totals.nonCurrentAssets} />
-                        <Lines title="Current assets" rows={d.position.currentAssets} />
+                        <Lines title="Current assets" rows={d.position.currentAssets} pack={d} balance />
                         <Total label="Total current assets" value={d.position.totals.currentAssets} comparative={c.position.totals.currentAssets} />
                         <Total label="Total assets" value={d.position.totalAssets} comparative={c.position.totalAssets} strong />
-                        <Lines title="Non-current liabilities" rows={d.position.nonCurrentLiabilities} />
+                        <Lines title="Non-current liabilities" rows={d.position.nonCurrentLiabilities} pack={d} balance />
                         <Total label="Total non-current liabilities" value={d.position.totals.nonCurrentLiabilities} comparative={c.position.totals.nonCurrentLiabilities} />
-                        <Lines title="Current liabilities" rows={d.position.currentLiabilities} />
+                        <Lines title="Current liabilities" rows={d.position.currentLiabilities} pack={d} balance />
                         <Total label="Total current liabilities" value={d.position.totals.currentLiabilities} comparative={c.position.totals.currentLiabilities} />
                         <Total label="Total liabilities" value={d.position.totalLiabilities} comparative={c.position.totalLiabilities} strong />
-                        <Lines title="Equity" rows={d.position.equity} />
+                        <Lines title="Equity" rows={d.position.equity} pack={d} balance />
                         <Total label="Total equity" value={d.position.totalEquity} comparative={c.position.totalEquity} strong />
                       </tbody>
                       <tfoot>

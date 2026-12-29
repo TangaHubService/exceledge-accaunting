@@ -2,9 +2,11 @@
 
 Work runs phase by phase, one branch and pull request per phase, so each change to the accounting engine can be reviewed on its own. This report grows with each phase.
 
+`docs/PLAN.md` now sets the phases and their order. The numbers below are this report's own.
+
 | Phase | Scope | Branch | State |
 |---|---|---|---|
-| 1 | Time settings and billable time | `feat/billable-time` | Done, not committed |
+| 1 | Time settings and billable time | `feat/billable-time` | Done and committed; not on `main` yet. Rechecked on `feat/quickbooks-parity-phase-1`, see `docs/BUILD_PROGRESS.md` |
 | 2 | Class and location tracking | — | Not started |
 | 3 | Remaining Advanced settings | — | Not started |
 | 4 | Projects and accounting integration | — | Not started |

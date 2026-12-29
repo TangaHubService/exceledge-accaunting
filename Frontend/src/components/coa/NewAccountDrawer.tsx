@@ -1,4 +1,4 @@
-import { ChevronDown, Info, Lock, LockOpen, Play } from "lucide-react";
+import { ChevronDown, Info, Lock, LockOpen } from "lucide-react";
 import { type FormEvent, useMemo, useState } from "react";
 import {
   backendTypeFor,
@@ -381,10 +381,7 @@ export function NewAccountDrawer({ categories, accounts, account, onClose, onSav
       onClose={onClose}
       footer={
         <div className="ee-coa-drawer-foot">
-          <a className="ee-coa-video" href="https://erp.exceledgecpa.com" target="_blank" rel="noreferrer">
-            <Play size={14} strokeWidth={1.75} aria-hidden="true" />
-            Video tutorials
-          </a>
+          <span />
           <div className="ee-coa-drawer-actions">
             <button type="button" className="btn ee-btn-outline-blue" onClick={onClose}>
               Cancel

@@ -1,3 +1,4 @@
+import { documentLocation } from "../../lib/dimensions";
 import { FINANCIAL_ACCOUNT_KINDS, STATEMENT_FORMATS } from "@exceledge/accounting-domain";
 import { type Response, Router } from "express";
 import { z } from "zod";
@@ -6,6 +7,7 @@ import * as banking from "./banking.service";
 import * as rules from "./rules.service";
 import * as recon from "./reconciliation.service";
 import { inTransaction } from "../../lib/prisma";
+import { workbookToCsv } from "../../lib/workbook";
 
 export const bankingRouter = Router();
 
@@ -34,7 +36,7 @@ const str = (q: unknown) => (typeof q === "string" && q.trim() ? q.trim() : unde
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}/, "Use a yyyy-mm-dd date");
 const text = (max = 500) => z.string().trim().max(max).optional();
 const money = z.number().positive().max(1e13);
-const allocation = z.object({ accountId: z.string().min(1), amount: money, description: text(300) });
+const allocation = z.object({ accountId: z.string().min(1), amount: money, description: text(300), costCentre: text(80), project: text(80) });
 const METHODS = ["CASH", "BANK_TRANSFER", "MOBILE_MONEY", "CHEQUE", "EFT", "CARD", "OTHER"] as const;
 
 const moneyBody = z.object({
@@ -54,6 +56,7 @@ const moneyBody = z.object({
   /** Shows the payment on this customer's profile (refund receipts); posts nothing to receivables. */
   relatedCustomerId: z.string().min(1).optional(),
   description: text(),
+  ...documentLocation,
 });
 
 /* Dashboard, accounts, reports */
@@ -130,12 +133,13 @@ bankingRouter.get(
     }),
   ),
 );
+bankingRouter.get("/undeposited", handle((req) => banking.undepositedReceipts(req.companyId!)));
 bankingRouter.get("/transactions/:id", handle((req) => banking.getTransaction(req.companyId!, req.params.id)));
 
 bankingRouter.post("/receipts", requireCapability("bank:manage"), handle(async (req) => {
-    const body = moneyBody.extend({ cashBack: z.object({ toAccountId: z.string().min(1), amount: money, description: text() }).optional() }).parse(req.body);
+    const body = moneyBody.extend({ cashBack: z.object({ toAccountId: z.string().min(1), amount: money, description: text() }).optional(), receiptIds: z.array(z.string().min(1)).max(500).optional() }).parse(req.body);
     const { cashBack, ...receipt } = body;
-    const saved = await banking.receiveMoney(req.companyId!, receipt, actor(req));
+    const saved = await banking.depositMoney(req.companyId!, receipt, actor(req));
     // Same transaction: a deposit is never left without the cash taken back from it.
     if (cashBack) await banking.transferFunds(req.companyId!, { fromAccountId: body.financialAccountId, transactionDate: body.transactionDate, ...cashBack }, actor(req));
     return saved;
@@ -186,16 +190,24 @@ bankingRouter.post(
 
 const upload = z.object({
   fileName: z.string().trim().min(1).max(200),
+  /** The file as text, or as base64 when it is an Excel workbook. */
   content: z.string().min(1).max(7_000_000),
+  encoding: z.enum(["text", "base64"]).default("text"),
   format: z.enum(STATEMENT_FORMATS).optional(),
   dateOrder: z.enum(["DMY", "MDY"]).optional(),
 });
 
+async function statementUpload(input: unknown) {
+  const { encoding, ...file } = upload.parse(input);
+  if (encoding === "text") return file;
+  return { ...file, content: await workbookToCsv(Buffer.from(file.content, "base64")), format: "CSV" as const, dateOrder: "DMY" as const };
+}
+
 bankingRouter.get("/accounts/:id/statements", handle((req) => recon.listStatements(req.companyId!, req.params.id)));
-bankingRouter.post("/accounts/:id/statements/preview", requireCapability("bank:manage"), handle((req) => recon.previewStatement(req.companyId!, req.params.id, upload.parse(req.body))));
+bankingRouter.post("/accounts/:id/statements/preview", requireCapability("bank:manage"), handle(async (req) => recon.previewStatement(req.companyId!, req.params.id, await statementUpload(req.body))));
 bankingRouter.post("/accounts/:id/statements", requireCapability("bank:manage"), async (req: AuthedRequest, res) => {
   try {
-    const body = upload.parse(req.body);
+    const body = await statementUpload(req.body);
     const data = await inTransaction(() => recon.importStatement(req.companyId!, req.params.id, body, actor(req)));
     // The statement is saved by now; a rule that can't post must not undo it.
     const ruled = await rules.autoPostAfterImport(req.companyId!, req.params.id, actor(req)).catch((e) => (console.error("[bank rules]", e), null));

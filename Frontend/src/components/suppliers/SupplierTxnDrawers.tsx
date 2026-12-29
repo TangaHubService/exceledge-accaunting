@@ -1,11 +1,12 @@
 import { type FormEvent, useMemo, useState } from "react";
-import { usePartyCurrency } from "../../lib/company";
+import { useCompany, usePartyCurrency } from "../../lib/company";
 import { amount, date, humanize, isoDay, toNumber } from "../../lib/format";
 import { navigate } from "../../lib/router";
 import { useResource, useSession } from "../../lib/session";
 import type { ApBill, ApBillDetail, ApPayment, BillApplications, CommercialDoc, InventoryLocation, SupplierTxnDetail, SupplierTxnType } from "../../lib/types";
 import { methodLabel } from "../ApForms";
 import { AttachmentsPanel } from "../AttachmentsPanel";
+import { BookEntries } from "../BookEntries";
 import { CustomFieldsPanel } from "../CustomFieldsPanel";
 import { PdfButton } from "../Documents";
 import { useFeedback } from "../feedback";
@@ -29,6 +30,8 @@ type Rows = Array<[string, string] | [string, string, boolean]>;
 /* ── Bill ──────────────────────────────────────────────── */
 
 /** A bill with its lines, what paid or credited it, and its files. Pay and void hand back to the profile's forms. */
+const BOOK_KIND = { PAYMENT: "BILL_PAYMENT", CREDIT_NOTE: "SUPPLIER_CREDIT", DEBIT_NOTE: "SUPPLIER_DEBIT_NOTE", ADVANCE: "ADVANCE", EXPENSE: "EXPENSE", ITEM_RECEIPT: "GOODS_RECEIVED" } as const;
+
 export function BillDrawer({
   id,
   manage,
@@ -230,6 +233,7 @@ export function BillDrawer({
               <CustomFieldsPanel entityType="ApBill" entityId={x.id} />
               <AttachmentsPanel entityType="ApBill" entityId={x.id} title="Supplier invoice and other files" />
             </div>
+            <BookEntries kind="BILL" id={id} />
           </>
         )}
       </Loadable>
@@ -247,6 +251,7 @@ export function SupplierTxnDrawer({
   onOpenBill,
   onOpen,
   onReverse,
+  onVoidReceipt,
   onApplyAdvance,
   onRefundAdvance,
   onApplyCredit,
@@ -262,11 +267,14 @@ export function SupplierTxnDrawer({
   onRefundAdvance: (advanceId: string) => void;
   /** Opens Apply credits with this supplier credit or unapplied payment selected ("CREDIT_NOTE:id"). */
   onApplyCredit?: (source: string) => void;
+  onVoidReceipt?: (receipt: { id: string; number: string; date: string }) => void;
 }) {
-  const { api } = useSession();
+  const { api, can } = useSession();
+  const canTax = can("tax:view");
+  const { ownsStock } = useCompany();
   const { toast } = useFeedback();
-  const currency = usePartyCurrency();
   const detail = useResource<SupplierTxnDetail>(`/api/v1/ap/transactions/${type}/${id}`);
+  const currency = usePartyCurrency(detail.data?.currency);
   const d = detail.data;
   const reversible = Boolean(manage && d && type === "PAYMENT" && d.status === "POSTED" && d.sourceModule === "AP");
 
@@ -302,11 +310,17 @@ export function SupplierTxnDrawer({
             Close
           </button>
           {d && type === "PAYMENT" && <PdfButton path={`/api/v1/ap/payments/${d.id}/remittance.pdf`} filename={`remittance-${d.number}.pdf`} label="Remittance advice" className="btn" />}
+          {d && type === "PAYMENT" && (d.withholdingTax ?? 0) > 0 && d.status === "POSTED" && canTax && <PdfButton path={`/api/v1/tax/wht/certificates/${d.id}.pdf`} filename={`wht-certificate-${d.number}.pdf`} label="WHT certificate" className="btn" />}
           {d && type === "PAYMENT" && manage && d.status !== "REVERSED" ? (
             <button type="button" className="btn" onClick={() => void emailSupplier(api, toast, `/api/v1/purchases/payments/${d.id}/email`, `Remittance for ${d.number}`)}>
               Email remittance
             </button>
           ) : null}
+          {d && type === "ITEM_RECEIPT" && d.status === "RECEIVED" && ownsStock && can("inventory:manage") && onVoidReceipt && (
+            <button type="button" className="btn btn-quiet" onClick={() => onVoidReceipt({ id: d.id, number: d.number, date: d.date })}>
+              Cancel receipt
+            </button>
+          )}
           {reversible && (
             <button type="button" className="btn btn-danger" onClick={() => onReverse(asListPayment(d!))}>
               Reverse payment
@@ -452,6 +466,7 @@ export function SupplierTxnDrawer({
                 )}
               </>
             )}
+            <BookEntries kind={BOOK_KIND[type]} id={id} />
           </>
         )}
       </Loadable>

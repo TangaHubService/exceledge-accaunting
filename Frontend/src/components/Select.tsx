@@ -102,7 +102,7 @@ export function Select({
       if (!panel.current?.contains(t) && !trigger.current?.contains(t)) close(false);
     }
     function onMove(e: Event) {
-      if (panel.current?.contains(e.target as Node)) return;
+      if (e.target instanceof Node && panel.current?.contains(e.target)) return;
       place();
     }
     document.addEventListener("mousedown", onDown);

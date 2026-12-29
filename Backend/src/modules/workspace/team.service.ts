@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Employee, Prisma } from "@prisma/client";
+import { type Employee, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { nextNumber } from "../../lib/documents";
 import { timePrefs } from "../../lib/company-settings";
@@ -38,6 +38,7 @@ export const employeeBody = z.object({
   payFrequency: optionalText(40),
   currency: optionalText(3),
   basicSalary: z.number().min(0).nullish(),
+  hourlyCost: z.number().min(0).nullish(),
   effectiveFrom: optionalDay,
   paymentMethod: optionalText(40),
   bankName: optionalText(100),
@@ -47,7 +48,7 @@ export const employeeBody = z.object({
   rssb: optionalText(40),
 });
 
-const RESTRICTED = ["dateOfBirth", "nationalId", "payFrequency", "currency", "basicSalary", "effectiveFrom", "paymentMethod", "bankName", "accountHolder", "accountNumber", "tin", "rssb"] as const;
+const RESTRICTED = ["dateOfBirth", "nationalId", "payFrequency", "currency", "basicSalary", "hourlyCost", "effectiveFrom", "paymentMethod", "bankName", "accountHolder", "accountNumber", "tin", "rssb"] as const;
 
 /** Pay, bank and identity details only reach people who can manage the team. */
 export function presentEmployee(employee: Employee, canSeePrivate: boolean) {
@@ -92,6 +93,20 @@ export async function saveEmployee(companyId: string, id: string, input: z.infer
   });
 }
 
+export const employeeCostBody = z.object({ hourlyCost: z.number().min(0).max(1e9).nullable(), fillPast: z.boolean().default(false) });
+
+/** Sets what an hour of this person costs. Time already costed keeps its rate; time without one can take the new rate. */
+export async function setEmployeeCost(companyId: string, id: string, input: z.infer<typeof employeeCostBody>, actor: Actor) {
+  return inTransaction(async () => {
+    const changed = await prisma.employee.updateMany({ where: { id, companyId }, data: { hourlyCost: input.hourlyCost } });
+    if (!changed.count) throw notFound("Employee");
+    const filled = input.fillPast && input.hourlyCost != null ? (await prisma.timeActivity.updateMany({ where: { companyId, employeeId: id, costRate: null }, data: { costRate: input.hourlyCost } })).count : 0;
+    // The amount stays out of the trail, like pay.
+    await audit(companyId, actor, "UPDATE", "Employee", id, { changed: "cost per hour", timeEntriesCosted: filled });
+    return { id, filled };
+  });
+}
+
 /** Employees with recorded time are kept for the trail; mark them inactive instead. */
 export async function deleteEmployee(companyId: string, id: string, actor: Actor) {
   return inTransaction(async () => {
@@ -105,6 +120,9 @@ export async function deleteEmployee(companyId: string, id: string, actor: Actor
 }
 
 /* ── Time ─────────────────────────────────────────────────────────────────────── */
+
+/** What a time entry shows: never the cost per hour, which follows from pay. */
+const PUBLIC_TIME = Object.fromEntries(Object.values(Prisma.TimeActivityScalarFieldEnum).filter((f) => f !== "costRate").map((f) => [f, true])) as Record<Exclude<keyof typeof Prisma.TimeActivityScalarFieldEnum, "costRate">, true>;
 
 const MINUTES_IN_DAY = 24 * 60;
 const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use hh:mm for start and end times");
@@ -203,6 +221,7 @@ async function resolveEntry(companyId: string, input: EntryInput, prefs: Prefs) 
     service: item?.name ?? (prefs.serviceField ? input.service ?? null : null),
     billable: Boolean(input.billable),
     hourlyRate,
+    costRate: employee?.hourlyCost ?? null,
   };
 }
 
@@ -238,6 +257,7 @@ export async function createTime(companyId: string, input: z.infer<typeof timeBo
   const when = settleDuration(input);
   const row = await prisma.timeActivity.create({
     data: { companyId, ...entry, ...when, activityDate: toDate(input.date)!, notes: input.notes, createdByErpUserId: actor.erpUserId },
+    select: PUBLIC_TIME,
   });
   await audit(companyId, actor, "CREATE", "TimeActivity", row.id, { person: entry.personName, minutes: when.durationMinutes, billable: entry.billable, hourlyRate: entry.hourlyRate });
   return row;
@@ -310,11 +330,11 @@ export async function listTime(
   const invoices = new Map(
     (invoiceIds.length ? await prisma.arInvoice.findMany({ where: { companyId, id: { in: invoiceIds } }, select: { id: true, invoiceNumber: true } }) : []).map((i) => [i.id, i.invoiceNumber]),
   );
-  return rows.map((r) => ({ ...r, amount: timeAmount(r), invoiceNumber: r.billedInvoiceId ? invoices.get(r.billedInvoiceId) ?? null : null }));
+  return rows.map(({ costRate: _cost, ...r }) => ({ ...r, amount: timeAmount(r), invoiceNumber: r.billedInvoiceId ? invoices.get(r.billedInvoiceId) ?? null : null }));
 }
 
 export async function getTime(companyId: string, id: string) {
-  const row = await prisma.timeActivity.findFirst({ where: { id, companyId } });
+  const row = await prisma.timeActivity.findFirst({ where: { id, companyId }, select: PUBLIC_TIME });
   if (!row) throw notFound("Time activity");
   const invoice = row.billedInvoiceId ? await prisma.arInvoice.findFirst({ where: { id: row.billedInvoiceId, companyId }, select: { invoiceNumber: true } }) : null;
   return { ...row, amount: timeAmount(row), invoiceNumber: invoice?.invoiceNumber ?? null };
@@ -338,7 +358,9 @@ export async function updateTime(companyId: string, id: string, input: z.infer<t
     const prefs = await timePrefs(companyId);
     const entry = await resolveEntry(companyId, input, prefs);
     const when = settleDuration(input);
-    const row = await prisma.timeActivity.update({ where: { id }, data: { ...entry, ...when, activityDate: toDate(input.date)!, notes: input.notes } });
+    // The cost of an hour stays what it was when the time was entered, unless someone else did the work.
+    if (entry.employeeId === before.employeeId && before.costRate != null) entry.costRate = before.costRate;
+    const row = await prisma.timeActivity.update({ where: { id }, select: PUBLIC_TIME, data: { ...entry, ...when, activityDate: toDate(input.date)!, notes: input.notes } });
     await writeAudit({
       companyId, erpUserId: actor.erpUserId ?? 0, erpRole: actor.erpRole, action: "UPDATE", entityType: "TimeActivity", entityId: id,
       beforeJson: { minutes: before.durationMinutes, billable: before.billable, hourlyRate: before.hourlyRate == null ? null : Number(before.hourlyRate), customerId: before.customerId },

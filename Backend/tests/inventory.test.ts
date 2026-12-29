@@ -3,7 +3,10 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { env } from "../src/config/env";
 import { prisma } from "../src/lib/prisma";
+import { pinToday } from "./clock";
 import { activateCompany, authHeaders, resetCompany } from "./helpers";
+
+pinToday("2026-12-28");
 
 const app = createApp();
 const orgId = 96061;

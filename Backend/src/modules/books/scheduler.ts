@@ -1,3 +1,5 @@
+import { retiredPracticeId } from "../../lib/practice";
+import { followUpPayments } from "../payments/online-payments.service";
 import { claimOnce, withJobLock } from "../../lib/job-lock";
 import { inTransaction, prisma } from "../../lib/prisma";
 import * as expenses from "../expense/expense.service";
@@ -6,6 +8,8 @@ import { purgeIdempotency } from "../../middleware/idempotency";
 import { openStartedPeriods } from "../journals/journal.service";
 import { deliverDueEmails } from "../notifications/email-outbox.service";
 import { notify } from "../notifications/notification.service";
+import { deliverOutboundEmails } from "../notifications/outbound-email.service";
+import { invoiceUnbilled } from "../workspace/auto-invoice.service";
 import { env } from "../../config/env";
 import { runWorkflowRules } from "../workspace/workflow-rules.service";
 import { runBackup } from "../platform/backup.service";
@@ -13,6 +17,7 @@ import { runSpreads } from "./spread.service";
 import { deliverDueWebhooks } from "../platform/webhook.service";
 import { lowStockAlert, runCollections } from "./collections.service";
 import { runDueTemplates } from "./recurring-templates.service";
+import { runReportSchedules } from "./report-schedules.service";
 import { dailyDigest, runFeedbackSurveys } from "../ar/sales-settings.service";
 import { automationDue, purgeApiKeyUsage, runAutomation, runRecurring } from "./books.service";
 
@@ -122,6 +127,11 @@ async function runDailyWork(companyId: string, now: Date) {
     await notifyFailure(companyId, "Recurring transactions did not run", e);
   }
   try {
+    await invoiceUnbilled(companyId, now);
+  } catch (e) {
+    await notifyFailure(companyId, "Unbilled time and costs were not invoiced", e);
+  }
+  try {
     await runSpreads(companyId, now);
   } catch (e) {
     await notifyFailure(companyId, "Prepaid and deferred schedules did not run", e);
@@ -183,7 +193,7 @@ export const SCHEDULER_LEASE_MS = 5 * 60_000;
  */
 export async function runScheduledWork(now = new Date()) {
   return withJobLock(SCHEDULER_LOCK, SCHEDULER_LEASE_MS, async () => {
-    const activations = await prisma.accountingActivation.findMany({ where: { status: "ACTIVATED" }, select: { companyId: true } });
+    const activations = await prisma.accountingActivation.findMany({ where: { status: "ACTIVATED", company: { NOT: { externalErpOrganizationId: { startsWith: retiredPracticeId("") } } } }, select: { companyId: true } });
     const today = now.toISOString().slice(0, 10);
     const daily = await claimOnce(`daily:${today}`, 26 * 3_600_000);
     if (daily) await prisma.jobLock.deleteMany({ where: { expiresAt: { lt: now } } });
@@ -195,6 +205,8 @@ export async function runScheduledWork(now = new Date()) {
         if (daily) await runDailyWork(companyId, now);
         automationRuns += await runDueAutomation(companyId, now);
         await runWorkflowRules(companyId, now);
+        // Every tick, so a report set to start today still goes out today.
+        await runReportSchedules(companyId, now);
       } catch (e) {
         console.error(`[scheduler] company ${companyId}`, e);
       }
@@ -202,7 +214,9 @@ export async function runScheduledWork(now = new Date()) {
     if (daily && env.backupDir) await runBackup().catch((e) => console.error("[scheduler] backup", e));
     const webhooks = await deliverDueWebhooks(now).catch((e) => (console.error("[scheduler] webhooks", e), null));
     const emails = await deliverDueEmails(now).catch((e) => (console.error("[scheduler] emails", e), null));
-    return { daily, automationRuns, webhooks, emails };
+    const outbound = await deliverOutboundEmails(now).catch((e) => (console.error("[scheduler] outgoing emails", e), null));
+    const payments = await followUpPayments(now).catch((e) => (console.error("[scheduler] online payments", e), null));
+    return { daily, automationRuns, webhooks, emails, outbound, payments };
   }, { renew: true });
 }
 

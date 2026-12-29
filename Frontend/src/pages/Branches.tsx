@@ -44,7 +44,7 @@ export function Branches() {
     <>
       <PageHeader
         title="Branches"
-        description="Branches come from Excel Edge. Tag journal lines with a branch to report by branch; an inactive branch stays on past postings but can't be used on new ones."
+        description="The places you trade from. Choose one on a document to see results by branch. An inactive branch stays on past entries but can't be used on new ones."
         actions={
           manage && (
             <>
@@ -64,7 +64,7 @@ export function Branches() {
         {(rows) =>
           rows.length === 0 ? (
             <div className="panel">
-              <EmptyState title="No branches yet" body="Sync the branches of this organization from Excel Edge, or add one by its Excel Edge branch id." />
+              <EmptyState title="No branches yet" body="Add a branch, or bring yours in from Excel Edge." />
             </div>
           ) : (
             <div className="table-wrap">
@@ -87,7 +87,7 @@ export function Branches() {
                         {b.name ?? <span className="muted">Unnamed</span>}
                         <span className="sub">Added {date(b.createdAt)}</span>
                       </td>
-                      <td className="mono muted">{b.externalErpBranchId}</td>
+                      <td className="mono muted">{b.externalErpBranchId.startsWith("local:") ? "Only here" : b.externalErpBranchId}</td>
                       <td className="num">{b.postings ? <Link to="/dimensions?kind=BRANCH">{b.postings}</Link> : 0}</td>
                       <td>{b.isActive ? <Badge tone="positive">Active</Badge> : <Badge>Inactive</Badge>}</td>
                       <td className="num nowrap">
@@ -133,7 +133,7 @@ function BranchForm({ branch, onClose, onSaved }: { branch?: Branch; onClose: ()
     void run(async () => {
       const body = { name: form.name.trim(), code: form.code.trim() || null };
       if (branch) await api(`/api/v1/setup/branches/${branch.id}`, { method: "PATCH", body: JSON.stringify(body) });
-      else await api("/api/v1/setup/branches", { method: "POST", body: JSON.stringify({ ...body, externalErpBranchId: form.externalErpBranchId.trim() }) });
+      else await api("/api/v1/setup/branches", { method: "POST", body: JSON.stringify({ ...body, externalErpBranchId: form.externalErpBranchId.trim() || undefined }) });
       return "Branch saved";
     });
   }
@@ -141,9 +141,9 @@ function BranchForm({ branch, onClose, onSaved }: { branch?: Branch; onClose: ()
     <Drawer title={branch ? "Rename branch" : "Add branch"} onClose={onClose} footer={<Footer onCancel={onClose} busy={busy} label="Save" formId="branch-form" />}>
       <FormError message={error} />
       <form id="branch-form" onSubmit={submit} className="form-grid">
-        <Field label="Excel Edge branch id" required className="span-2" hint="The id of the branch in Excel Edge; sales and stock from that branch carry it.">
-          <input className="input mono" required disabled={!!branch} value={form.externalErpBranchId} onChange={(e) => setForm({ ...form, externalErpBranchId: e.target.value })} />
-        </Field>
+        {!branch?.externalErpBranchId.startsWith("local:") && <Field label="Excel Edge branch id" className="span-2" hint="Only if this branch is also in Excel Edge. Its sales then go to this branch.">
+          <input className="input mono" disabled={!!branch} value={form.externalErpBranchId} onChange={(e) => setForm({ ...form, externalErpBranchId: e.target.value })} />
+        </Field>}
         <Field label="Name" required>
           <input className="input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
         </Field>

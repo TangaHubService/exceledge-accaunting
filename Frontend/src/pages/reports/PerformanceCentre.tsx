@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Download, Sparkles, Table2, Trash2 } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { ageColor, ChartError, ChartTable, Donut, SERIES, TimeChart } from "../../components/reports/charts";
-import { GiveFeedback, RpSelect } from "../../components/reports/kit";
+import { RpSelect } from "../../components/reports/kit";
 import { useFeedback } from "../../components/feedback";
 import { Drawer, Menu } from "../../components/ui";
 import { useCompany } from "../../lib/company";
@@ -268,7 +268,6 @@ export function PerformanceCentre() {
           <button type="button" className="rp-link rp-ink" onClick={exportCsv}>
             <Download size={18} aria-hidden="true" /> Export
           </button>
-          <GiveFeedback />
         </span>
       </div>
       <div className="rp-perf-layout no-print">

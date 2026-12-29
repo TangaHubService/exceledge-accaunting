@@ -10,6 +10,7 @@ recurringRouter.use(authenticateErpJwt, requireCapability("report:view"), resolv
 const canOf = (req: AuthedRequest) => (c: Parameters<typeof can>[1]) => can(req, c);
 
 recurringRouter.get("/", handle((req) => templates.listTemplates(req.companyId!)));
+recurringRouter.get("/options", handle(async () => templates.recurringOptions()));
 recurringRouter.post("/", handle((req) => inTransaction(() => templates.createTemplate(req.companyId!, templates.templateBody.parse(req.body), actorOf(req), canOf(req))), 201));
 recurringRouter.put("/:id", handle((req) => inTransaction(() => templates.updateTemplate(req.companyId!, req.params.id, templates.templateBody.parse(req.body), actorOf(req), canOf(req)))));
 recurringRouter.delete("/:id", handle((req) => inTransaction(() => templates.deleteTemplate(req.companyId!, req.params.id, actorOf(req), canOf(req)))));

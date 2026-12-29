@@ -1,3 +1,4 @@
+import { ErrorState, SkeletonRows } from "../../components/ui";
 import { CustomFieldsPanel } from "../../components/CustomFieldsPanel";
 import {
   BarChart3,
@@ -26,18 +27,19 @@ import { useFeedback } from "../../components/feedback";
 import { Select } from "../../components/Select";
 import { fileSize, Modal, TField } from "../../components/txn/TxnKit";
 import { amount, date, isoDay } from "../../lib/format";
+import { useCompany } from "../../lib/company";
+import { formatMinutes, type TimeEntry } from "../../lib/time";
 import { Link, navigate } from "../../lib/router";
 import { unlinkFromProject } from "../../lib/server-store";
 import { useResource, useSession } from "../../lib/session";
-import { type Project, PROJECT_FILE_MAX, PROJECT_STATUSES, type ProjectStatus, saveProject, statusLabel, useProjectFigures, useProjects } from "../../lib/projects";
-import { COST_KINDS, INCOME_KINDS, monthsAgo, newId, removeLocal, TXN_LABELS, type TxnIndexRow, type TxnKind, useTxnIndex } from "../../lib/txn";
-
-const money = (n: number) => `RWF${amount(n, 2)}`;
+import { type Project, PROJECT_FILE_MAX, PROJECT_STATUSES, saveProject, statusLabel, type ProjectFigures, useAllProjectFigures, useProjects } from "../../lib/projects";
+import { monthsAgo, removeLocal, TXN_LABELS, type TxnIndexRow, useTxnIndex } from "../../lib/txn";
 
 /* ── Projects list / empty state (154) ─────────────────── */
 
 export function ProjectsPage() {
   const projects = useProjects();
+  const figures = useAllProjectFigures();
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("");
   const list = projects.filter((p) => (!status || p.status === status) && (!q || `${p.name} ${p.customerName} ${p.code}`.toLowerCase().includes(q.toLowerCase())));
@@ -72,7 +74,7 @@ export function ProjectsPage() {
       </div>
       <div className="prj-cards">
         {list.map((p) => (
-          <ProjectCard key={p.id} project={p} />
+          <ProjectCard key={p.id} project={p} figures={figures.data?.find((f) => f.projectId === p.id)} />
         ))}
         {!list.length ? <p className="muted">No projects match these filters.</p> : null}
       </div>
@@ -80,8 +82,9 @@ export function ProjectsPage() {
   );
 }
 
-function ProjectCard({ project: p }: { project: Project }) {
-  const f = useProjectFigures(p.id);
+function ProjectCard({ project: p, figures: f }: { project: Project; figures?: ProjectFigures }) {
+  const { currency } = useCompany();
+  const money = (n: number) => `${currency} ${amount(n)}`;
   return (
     <Link to={`/projects/${p.id}`} className="prj-card">
       <div className="prj-card-top">
@@ -94,10 +97,10 @@ function ProjectCard({ project: p }: { project: Project }) {
       <span className={`prj-status s-${p.status}`}>{statusLabel(p.status)}</span>
       <div className="prj-card-figs">
         <span>
-          Income <strong>{money(f.income)}</strong>
+          Income <strong>{f ? money(f.income) : "…"}</strong>
         </span>
         <span>
-          Costs <strong>{money(f.costs)}</strong>
+          Costs <strong>{f ? money(f.costs) : "…"}</strong>
         </span>
         <span>
           Progress <strong>{p.progress}%</strong>
@@ -167,7 +170,7 @@ export function ProjectDetail({ id }: { id: string }) {
         <Link to="/projects" className="prj-back">
           <ChevronLeft size={20} /> All projects
         </Link>
-        <p className="muted">This project doesn't exist in this browser.</p>
+        <p className="muted">We couldn't find this project. It may have been removed.</p>
       </div>
     );
   }
@@ -331,11 +334,18 @@ function ProgressModal({ value, onClose, onSave }: { value: number; onClose: () 
 }
 
 function SummaryTab({ project, onViewInvoices }: { project: Project; onViewInvoices: () => void }) {
-  const f = useProjectFigures(project.id);
+  const { currency } = useCompany();
+  const money = (n: number) => `${currency} ${amount(n)}`;
+  const figures = useAllProjectFigures();
   const [basis, setBasis] = useState("HOURLY");
+  const own: ProjectFigures = figures.data?.find((x) => x.projectId === project.id) ?? { projectId: project.id, income: 0, costs: 0, profit: 0, estimatedIncome: 0, estimatedCosts: 0, timeMinutes: 0, invoiced: 0, openInvoices: 0 };
+  const labour = basis === "HOURLY" ? own.labourCost ?? 0 : 0;
+  const f = { ...own, costs: own.costs + labour, profit: own.profit - labour };
   const qs = `project=${project.id}&customer=${project.customerId}`;
   const hasData = f.income > 0 || f.costs > 0;
   const bar = (actual: number, est: number) => (est > 0 ? Math.min(100, (actual / est) * 100) : actual > 0 ? 100 : 0);
+  if (figures.error) return <div className="prj-tab"><ErrorState message={figures.error} onRetry={figures.reload} /></div>;
+  if (!figures.data) return <div className="prj-tab"><SkeletonRows rows={4} cols={3} /></div>;
   return (
     <div className="prj-tab">
       <TField label="See info based on" className="w-md txn-label-light">
@@ -344,7 +354,7 @@ function SummaryTab({ project, onViewInvoices }: { project: Project; onViewInvoi
           onChange={setBasis}
           searchable={false}
           options={[
-            { value: "HOURLY", label: "Hourly Costs" },
+            { value: "HOURLY", label: "Actual costs and labour" },
             { value: "ACTUAL", label: "Actual costs only" },
           ]}
         />
@@ -392,8 +402,9 @@ function SummaryTab({ project, onViewInvoices }: { project: Project; onViewInvoi
           <div className="prj-bar cost">
             <span style={{ width: `${bar(f.costs, f.estimatedCosts)}%` }} />
           </div>
+          {labour ? <p className="muted">Includes {money(labour)} labour from time entries. It isn't posted to your books.</p> : null}
           <button type="button" className="prj-outline wide" onClick={() => navigate(`/expenses/purchase-order/new?${qs}`)}>
-            Create estimate
+            Create purchase order
           </button>
         </div>
         <span className="prj-op">=</span>
@@ -418,13 +429,15 @@ function SummaryTab({ project, onViewInvoices }: { project: Project; onViewInvoi
         </div>
       </div>
       <div className="prj-tile small">
-        <strong className="prj-tile-v">{money(f.openInvoices)}</strong>
-        <span>Open invoices</span>
+        <strong className="prj-tile-v">{money(own.openInvoices)}</strong>
+        <span>Still unpaid on invoices</span>
         <button type="button" className="txn-link" onClick={onViewInvoices}>
           View all
         </button>
       </div>
-      {basis === "HOURLY" && f.time.length === 0 ? <p className="muted">No time has been tracked on this project yet, so costs only include bills and expenses.</p> : null}
+      <p className="muted">Income and costs are before tax, from posted entries tagged to this project, including single lines of other documents. <Link to="/reports/view/profit-and-loss-by-project">Profit and loss by project</Link></p>
+      {basis === "HOURLY" && own.uncostedMinutes ? <p className="notice-inline">{Math.round((own.uncostedMinutes / 60) * 100) / 100} hours have no labour cost: set a cost per hour on the employee before their time is entered.</p> : null}
+      {basis === "HOURLY" && own.timeMinutes === 0 ? <p className="muted">No time has been tracked on this project yet, so costs only include bills and expenses.</p> : null}
     </div>
   );
 }
@@ -595,7 +608,6 @@ function QuickCard({ icon, title, body, to }: { icon: ReactNode; title: string; 
 }
 
 function TimeTab({ project }: { project: Project }) {
-  const f = useProjectFigures(project.id);
   const today = isoDay();
   const ranges = [
     { value: "12", label: `${date(monthsAgo(today, 12))} - ${date(today)}` },
@@ -603,8 +615,24 @@ function TimeTab({ project }: { project: Project }) {
     { value: "1", label: `${date(monthsAgo(today, 1))} - ${date(today)}` },
   ];
   const [range, setRange] = useState("12");
-  const [group, setGroup] = useState("EMPLOYEE");
-  const rows = f.time.filter((r) => r.date >= monthsAgo(today, Number(range)));
+  const [group, setGroup] = useState<"EMPLOYEE" | "SERVICE" | "DATE">("EMPLOYEE");
+  const { can } = useSession();
+  const from = monthsAgo(today, Number(range));
+  const time = useResource<TimeEntry[]>(can("team:view") ? `/api/v1/team/time?projectId=${encodeURIComponent(project.id)}&from=${from}&to=${today}` : null);
+  const rows = time.data ?? [];
+  const keyOf = (r: TimeEntry) => (group === "EMPLOYEE" ? r.personName : group === "SERVICE" ? r.service || "No service" : date(r.activityDate));
+  const groups = [...new Set(rows.map(keyOf))].sort((a, b) => (group === "DATE" ? 0 : a.localeCompare(b))).map((key) => ({ key, rows: rows.filter((r) => keyOf(r) === key) }));
+  const figures = (list: TimeEntry[]) => {
+    const billable = list.filter((r) => r.billable);
+    const sum = (of: TimeEntry[], pick: (r: TimeEntry) => number) => of.reduce((s, r) => s + pick(r), 0);
+    return (
+      <>
+        <td className="right">{formatMinutes(sum(list, (r) => r.durationMinutes))}</td>
+        <td className="right">{billable.length ? formatMinutes(sum(billable, (r) => r.durationMinutes)) : "—"}</td>
+        <td className="right">{billable.length ? amount(sum(billable, (r) => r.amount), 2) : "—"}</td>
+      </>
+    );
+  };
   return (
     <div className="prj-tab">
       <div className="prj-filter-row">
@@ -612,39 +640,46 @@ function TimeTab({ project }: { project: Project }) {
           <Select value={range} onChange={setRange} searchable={false} options={ranges} />
         </TField>
         <TField label="Group by:" className="w-md txn-label-light">
-          <Select value={group} onChange={setGroup} searchable={false} options={[{ value: "EMPLOYEE", label: "Employee" }, { value: "SERVICE", label: "Service" }, { value: "DATE", label: "Date" }]} />
+          <Select value={group} onChange={(g) => setGroup(g as typeof group)} searchable={false} options={[{ value: "EMPLOYEE", label: "Employee" }, { value: "SERVICE", label: "Service" }, { value: "DATE", label: "Date" }]} />
         </TField>
       </div>
-      <table className="prj-table">
-        <thead>
-          <tr>
-            <th>EMPLOYEE/SUPPLIER</th>
-            <th>SERVICE</th>
-            <th>DATE</th>
-            <th className="right">TOTAL TIME</th>
-            <th className="right">TOTAL COST</th>
-            <th className="right">BILLABLE TIME</th>
-            <th className="right">BILLABLE AMOUNT</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.id}>
-              <td>{r.party}</td>
-              <td>{r.memo}</td>
-              <td>{date(r.date)}</td>
-              <td className="right">{r.number}</td>
-              <td className="right">{amount(r.amount, 2)}</td>
-              <td className="right">—</td>
-              <td className="right">—</td>
+      {time.error ? <ErrorState message={time.error} onRetry={time.reload} /> : null}
+      <div className="table-wrap">
+        <table className="prj-table">
+          <thead>
+            <tr>
+              <th>EMPLOYEE/SUPPLIER</th>
+              <th>SERVICE</th>
+              <th>DATE</th>
+              <th className="right">TOTAL TIME</th>
+              <th className="right">BILLABLE TIME</th>
+              <th className="right">BILLABLE AMOUNT</th>
             </tr>
+          </thead>
+          {groups.map((g) => (
+            <tbody key={g.key}>
+              <tr>
+                <td colSpan={3}>
+                  <strong>{g.key}</strong>
+                </td>
+                {figures(g.rows)}
+              </tr>
+              {g.rows.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.personName}</td>
+                  <td>{r.service || "—"}</td>
+                  <td>{date(r.activityDate)}</td>
+                  {figures([r])}
+                </tr>
+              ))}
+            </tbody>
           ))}
-        </tbody>
-      </table>
-      {rows.length === 0 ? (
+        </table>
+      </div>
+      {time.data && rows.length === 0 ? (
         <div className="prj-empty-block">
           <h2>Your time is valuable</h2>
-          <p>Understand how you spend your time and what it cost on a project.</p>
+          <p>Understand how you spend your time on a project.</p>
           <button type="button" className="prj-outline" onClick={() => navigate(`/time/single?project=${project.id}`)}>
             Track time
           </button>
@@ -658,12 +693,12 @@ type ReportKey = "profitability" | "time" | "unbilled" | "estimates" | "all-esti
 
 function ReportsTab({ project }: { project: Project }) {
   const [open, setOpen] = useState<ReportKey | null>(null);
-  const item = (key: ReportKey, icon: ReactNode, title: string, body: string, isNew = false) => (
+  const item = (key: ReportKey, icon: ReactNode, title: string, body: string) => (
     <div className="prj-report">
       <span className="prj-report-icon">{icon}</span>
       <div>
         <strong>
-          {title} {isNew ? <span className="prj-new">NEW</span> : null}
+          {title}
         </strong>
         <span>{body}</span>
       </div>
@@ -676,13 +711,13 @@ function ReportsTab({ project }: { project: Project }) {
     <div className="prj-tab">
       <h2 className="prj-h2">Reports for {project.name}</h2>
       {item("profitability", <BarChart3 size={44} />, "Project profitability", "Check how much you're earning on this project.")}
-      {item("time", <UserRound size={44} />, "Time cost by employee or supplier", "See how much you're paying employees or suppliers on this project.")}
-      {item("unbilled", <PieChart size={44} />, "Unbilled time and expenses", "Find expenses and time you haven't added to an invoice.")}
+      {item("time", <UserRound size={44} />, "Time cost by employee or supplier", "See each person's time on this project and what it cost.")}
+      {item("unbilled", <PieChart size={44} />, "Unbilled time and expenses", "Find billable costs and time you haven't added to an invoice.")}
       {item("estimates", <ClipboardList size={44} />, "Estimates vs. actuals", "Compare your estimated vs. actual profitability for this project.")}
       <h2 className="prj-h2">Reports for all projects</h2>
       {item("all-estimates", <FileSpreadsheet size={44} />, "Estimates & progress invoicing summary by project", "Compare invoiced amounts with estimated revenue for all projects.")}
       {item("all-profit", <Receipt size={44} />, "Project profitability summary", "Understand how profitable your projects are with the Project Profitability Summary. This report gathers income and expense data to show the financial success of each project.")}
-      {item("all-po", <FolderOpen size={44} />, "Open purchase order by project", "Track purchase orders across your projects to manage supplier commitments and spending.", true)}
+      {item("all-po", <FolderOpen size={44} />, "Open purchase order by project", "Track purchase orders across your projects to manage supplier commitments and spending.")}
       {open ? <ProjectReport report={open} project={project} onClose={() => setOpen(null)} /> : null}
     </div>
   );
@@ -691,40 +726,55 @@ function ReportsTab({ project }: { project: Project }) {
 function ProjectReport({ report, project, onClose }: { report: ReportKey; project: Project; onClose: () => void }) {
   const index = useTxnIndex();
   const projects = useProjects();
-  const forProject = (pid: string) => index.filter((r) => r.projectId === pid);
-  const sum = (rows: TxnIndexRow[], kinds: TxnKind[]) => rows.filter((r) => kinds.includes(r.kind)).reduce((s, r) => s + r.amount, 0);
-  const mine = forProject(project.id);
+  const { can } = useSession();
+  const loaded = useAllProjectFigures();
+  const figures = loaded.data ?? [];
+  const wantsUnbilled = report === "unbilled";
+  const time = useResource<TimeEntry[]>(wantsUnbilled && can("team:view") ? `/api/v1/team/time?projectId=${encodeURIComponent(project.id)}&status=unbilled` : null);
+  const costs = useResource<Array<{ billDate: string; supplierName: string; amountFunctional: number; project: string | null }>>(wantsUnbilled && project.customerId && can("ar:view") ? `/api/v1/purchases/customers/${encodeURIComponent(project.customerId)}/unbilled` : null);
+  const waiting = loaded.loading || time.loading || costs.loading;
+  const failed = loaded.error ?? time.error ?? costs.error;
+  const of = (pid: string): Partial<ProjectFigures> & Pick<ProjectFigures, "income" | "costs" | "profit" | "estimatedIncome" | "estimatedCosts" | "invoiced"> => figures.find((x) => x.projectId === pid) ?? { income: 0, costs: 0, profit: 0, estimatedIncome: 0, estimatedCosts: 0, invoiced: 0 };
 
   let title = "";
   let head: string[] = [];
   let body: Array<Array<string>> = [];
+  let empty = "Nothing to report yet. Add transactions to the project to see figures here.";
   switch (report) {
     case "profitability": {
       title = `Project profitability — ${project.name}`;
       head = ["Type", "Amount"];
-      const inc = sum(mine, INCOME_KINDS);
-      const cost = sum(mine, COST_KINDS.filter((k) => k !== "purchase-order"));
-      body = [...INCOME_KINDS.map((k) => [`Income · ${TXN_LABELS[k]}`, amount(sum(mine, [k]), 2)]), ...COST_KINDS.filter((k) => k !== "purchase-order").map((k) => [`Cost · ${TXN_LABELS[k]}`, amount(sum(mine, [k]), 2)]), ["Gross profit", amount(inc - cost, 2)]];
+      const x = of(project.id);
+      body = [
+        ["Income before tax", amount(x.income, 2)],
+        ["Costs before tax", amount(x.costs, 2)],
+        ["Profit", amount(x.profit, 2)],
+        ...(x.labourCost !== undefined ? [["Labour cost (not posted)", amount(x.labourCost, 2)], ["Profit after labour", amount(x.profit - x.labourCost, 2)]] : []),
+      ];
       break;
     }
     case "time":
       title = "Time cost by employee or supplier";
-      head = ["Employee/supplier", "Cost"];
-      body = mine.filter((r) => r.kind === "time").map((r) => [r.party, amount(r.amount, 2)]);
+      head = ["Employee/supplier", "Time", "Cost"];
+      body = (of(project.id).labourByPerson ?? []).map((r) => [r.name, formatMinutes(r.minutes), r.cost === null ? "No cost per hour" : amount(r.cost, 2)]);
+      if (figures.length && !of(project.id).labourByPerson) empty = "Only people who manage the team can see what time costs.";
       break;
     case "unbilled":
       title = "Unbilled time and expenses";
       head = ["Date", "Type", "From/To", "Amount"];
-      body = mine.filter((r) => r.kind === "time" || r.kind === "expense" || r.kind === "cheque").map((r) => [date(r.date), TXN_LABELS[r.kind], r.party, amount(r.amount, 2)]);
+      body = [
+        ...(time.data ?? []).map((r) => ({ day: r.activityDate, type: "Time", who: r.personName, value: r.amount })),
+        ...(costs.data ?? []).filter((c) => c.project === project.code).map((c) => ({ day: c.billDate, type: "Bill", who: c.supplierName, value: c.amountFunctional })),
+      ]
+        .sort((a, b) => b.day.localeCompare(a.day))
+        .map((r) => [date(r.day), r.type, r.who, amount(r.value, 2)]);
+      empty = "Nothing is waiting to be invoiced for this project.";
       break;
     case "estimates":
       title = "Estimates vs. actuals";
       head = ["", "Estimated", "Actual", "Difference"];
       {
-        const ei = sum(mine, ["estimate", "proposal"]);
-        const ai = sum(mine, INCOME_KINDS);
-        const ec = sum(mine, ["purchase-order"]);
-        const ac = sum(mine, COST_KINDS.filter((k) => k !== "purchase-order"));
+        const { estimatedIncome: ei, income: ai, estimatedCosts: ec, costs: ac } = of(project.id);
         body = [
           ["Income", amount(ei, 2), amount(ai, 2), amount(ai - ei, 2)],
           ["Costs", amount(ec, 2), amount(ac, 2), amount(ac - ec, 2)],
@@ -734,11 +784,9 @@ function ProjectReport({ report, project, onClose }: { report: ReportKey; projec
       break;
     case "all-estimates":
       title = "Estimates & progress invoicing summary by project";
-      head = ["Project", "Estimated", "Invoiced", "% invoiced"];
+      head = ["Project", "Estimated before tax", "Invoiced before tax", "% invoiced"];
       body = projects.map((p) => {
-        const rows = forProject(p.id);
-        const est = sum(rows, ["estimate", "proposal"]);
-        const inv = sum(rows, ["invoice"]);
+        const { estimatedIncome: est, invoiced: inv } = of(p.id);
         return [p.name, amount(est, 2), amount(inv, 2), est ? `${Math.round((inv / est) * 100)}%` : "—"];
       });
       break;
@@ -746,10 +794,8 @@ function ProjectReport({ report, project, onClose }: { report: ReportKey; projec
       title = "Project profitability summary";
       head = ["Project", "Income", "Costs", "Profit"];
       body = projects.map((p) => {
-        const rows = forProject(p.id);
-        const inc = sum(rows, INCOME_KINDS);
-        const cost = sum(rows, COST_KINDS.filter((k) => k !== "purchase-order"));
-        return [p.name, amount(inc, 2), amount(cost, 2), amount(inc - cost, 2)];
+        const x = of(p.id);
+        return [p.name, amount(x.income, 2), amount(x.costs, 2), amount(x.profit, 2)];
       });
       break;
     case "all-po":
@@ -802,7 +848,7 @@ function ProjectReport({ report, project, onClose }: { report: ReportKey; projec
           ) : (
             <tr>
               <td colSpan={head.length} className="muted">
-                Nothing to report yet. Add transactions to the project to see figures here.
+                {failed ?? (waiting ? "Loading…" : empty)}
               </td>
             </tr>
           )}

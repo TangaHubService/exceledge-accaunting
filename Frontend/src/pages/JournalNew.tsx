@@ -1,6 +1,6 @@
 import { Plus, X } from "lucide-react";
 import { type FormEvent, useMemo, useState } from "react";
-import { MoneyInput, parseAmount } from "../components/forms";
+import { MoneyInput, parseAmount, useShowError } from "../components/forms";
 import { useFeedback } from "../components/feedback";
 import { Select, type SelectOption } from "../components/Select";
 import { EmptyState, Field, FormSkeleton, PageHeader } from "../components/ui";
@@ -81,6 +81,7 @@ function JournalForm({ journal }: { journal?: JournalDetail }) {
   });
   const [busy, setBusy] = useState<SaveMode | null>(null);
   const [error, setError] = useState("");
+  const errorRef = useShowError(error);
   const [attempted, setAttempted] = useState(false);
 
   const options = useMemo(() => accountOptions((accounts.data ?? []).filter((a) => a.allowManualPost)), [accounts.data]);
@@ -200,7 +201,7 @@ function JournalForm({ journal }: { journal?: JournalDetail }) {
         <div className="notice">Accounting isn't activated yet, so entries can't be posted. Finish company setup first.</div>
       )}
       {error && (
-        <div className="notice error" role="alert">
+        <div ref={errorRef} className="notice error" role="alert">
           {error}
         </div>
       )}
@@ -229,7 +230,7 @@ function JournalForm({ journal }: { journal?: JournalDetail }) {
             <tr>
               <th style={{ width: showCostCentre || showProject ? "26%" : "34%" }}>Account</th>
               <th>Line description</th>
-              {showCostCentre && <th style={{ width: 150 }}>Cost centre</th>}
+              {showCostCentre && <th style={{ width: 150 }}>Class</th>}
               {showProject && <th style={{ width: 150 }}>Project</th>}
               <th className="num" style={{ width: 140 }}>
                 Debit
@@ -264,7 +265,7 @@ function JournalForm({ journal }: { journal?: JournalDetail }) {
                   </td>
                   {showCostCentre && (
                     <td>
-                      <Select value={l.costCentre} onChange={(v) => update(l.key, { costCentre: v })} options={costCentreOptions} placeholder="None" aria-label={`Cost centre for line ${i + 1}`} />
+                      <Select value={l.costCentre} onChange={(v) => update(l.key, { costCentre: v })} options={costCentreOptions} placeholder="None" aria-label={`Class for line ${i + 1}`} />
                     </td>
                   )}
                   {showProject && (

@@ -1,3 +1,4 @@
+import * as stock from "../inventory/own-stock.service";
 import {
   ageingBucketKey,
   AGEING_BUCKETS,
@@ -23,10 +24,11 @@ import {
   type ApPaymentMethod,
   type JournalLineDraft,
 } from "@exceledge/accounting-domain";
+import { locationOf } from "../../lib/dimensions";
 import { Prisma, type SupplierType } from "@prisma/client";
 import { assertPlausibleTax, defaultsFor, functionalCurrencyOf, fxAccounts, money, nextNumber, openingContraAccount, priceDocumentLines, realizedFxLines, resolveDocumentMoney, settlementDefaults } from "../../lib/documents";
 import { inTransaction, prisma } from "../../lib/prisma";
-import { expensePrefs } from "../../lib/company-settings";
+import { advancedPrefs, expensePrefs } from "../../lib/company-settings";
 import { normalizeTags } from "../ar/ar.service";
 import { writeAudit } from "../audit/audit.service";
 import { agedBalances } from "../books/ageing.service";
@@ -104,6 +106,8 @@ async function postBalanced(
     sourceDocumentType: string;
     sourceDocumentId: string;
     sourceDocumentNumber?: string;
+    /** Location of the whole document */
+    branchId?: string | null;
     lines: JournalLineDraft[];
     supplierRef?: string;
   },
@@ -118,6 +122,7 @@ async function postBalanced(
       referenceNumber: input.referenceNumber,
       currencyCode: input.currencyCode,
       exchangeRate: input.exchangeRate,
+      branchId: input.branchId ?? undefined,
       sourceModule: "AP",
       sourceDocumentType: input.sourceDocumentType,
       sourceDocumentId: input.sourceDocumentId,
@@ -263,7 +268,7 @@ export async function createSupplier(companyId: string, input: SupplierInput, ac
     const contra = await openingContraAccount(companyId);
     const fx = await resolveDocumentMoney(companyId, { partyCurrency: supplier.currency, date: openingDate });
     if (!ap || !contra) throw new Error("AP and suspense/retained earnings accounts are required for opening balances");
-    const billNumber = await nextNumber(companyId, "AP_BILL", "BILL");
+    const billNumber = await nextNumber(companyId, "AP_BILL", "BILL", { date: openingDate });
     const posted = await postBalanced(
       companyId,
       {
@@ -396,6 +401,46 @@ async function loadActiveSupplier(companyId: string, supplierId: string) {
   return supplier!;
 }
 
+/** What the last bill from this supplier was for; null while pre-filling is off or there is none. */
+export async function lastBill(companyId: string, supplierId: string) {
+  await getSupplier(companyId, supplierId);
+  if (!(await advancedPrefs(companyId)).prefillBills) return null;
+  const bill = await prisma.apBill.findFirst({
+    where: { companyId, supplierId, status: "POSTED", lines: { some: {} } },
+    orderBy: [{ billDate: "desc" }, { createdAt: "desc" }],
+    include: { lines: { orderBy: { lineNumber: "asc" } } },
+  });
+  if (!bill) return null;
+  return {
+    billNumber: bill.billNumber,
+    lines: bill.lines.map((l) => ({ description: l.description, accountId: l.accountId, itemId: l.itemId, taxCode: l.taxCode, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice), net: money(l.net), costCentre: l.costCentre, project: l.project })),
+  };
+}
+
+/** Advanced settings: a new bill uses what the supplier already owes back, oldest first, up to its total. */
+async function useCreditsOnBill(companyId: string, billId: string, actor: Actor) {
+  if (!(await advancedPrefs(companyId)).autoSupplierCredits) return;
+  const bill = await prisma.apBill.findUniqueOrThrow({ where: { id: billId } });
+  if (bill.sourceDocumentType === "SupplierOpening") return;
+  const where = { companyId, supplierId: bill.supplierId, status: "POSTED" as const, currency: bill.currency };
+  const [notes, payments] = await Promise.all([
+    prisma.apCreditNote.findMany({ where: { ...where, unapplied: { gt: 0.005 } } }),
+    prisma.apPayment.findMany({ where: { ...where, unallocated: { gt: 0.005 } } }),
+  ]);
+  const credits = [
+    ...notes.map((n) => ({ source: "CREDIT_NOTE" as const, sourceId: n.id, date: n.noteDate, left: money(n.unapplied) })),
+    ...payments.map((p) => ({ source: "PAYMENT" as const, sourceId: p.id, date: p.paymentDate, left: money(p.unallocated) })),
+  ].sort((a, b) => a.date.getTime() - b.date.getTime());
+  let owed = billOutstanding(bill);
+  for (const c of credits) {
+    const amount = roundMoney(Math.min(c.left, owed));
+    if (amount <= 0.005) break;
+    const on = c.date > bill.billDate ? c.date : bill.billDate;
+    await applySupplierCredits(companyId, bill.supplierId, { applications: [{ source: c.source, sourceId: c.sourceId, billId, amount }], date: on.toISOString().slice(0, 10) }, actor);
+    owed = roundMoney(owed - amount);
+  }
+}
+
 /* ── Bills ─────────────────────────────────────────────────────────── */
 
 export async function createBill(
@@ -420,6 +465,8 @@ export async function createBill(
     requireApproval?: boolean;
     /** Expenses settings: labels on the bill */
     tags?: string[];
+    /** Location (branch) of the whole bill */
+    branchId?: string | null;
   },
   actor: Actor = {},
 ) {
@@ -427,6 +474,7 @@ export async function createBill(
   const prefs = await expensePrefs(companyId);
   const tags = normalizeTags(input.tags);
   if (tags.length && !prefs.tags) throw new Error("Turn on tags in Expenses settings to tag bills");
+  const branchId = await locationOf(companyId, input.branchId);
   const lineParties = await billLineParties(companyId, input.lines ?? [], prefs);
   const billDateEarly = new Date(input.billDate);
   const fx = await resolveDocumentMoney(companyId, {
@@ -460,7 +508,7 @@ export async function createBill(
   const dueDate = input.dueDate ? new Date(input.dueDate) : new Date(billDate.getTime() + termDays * DAY);
   if (dueDate < billDate) throw new Error("Due date can't be before the bill date");
   const plan = await documentApprovalPlan(companyId, "ApBill", gross, input.requireApproval);
-  const billNumber = await nextNumber(companyId, "AP_BILL", "BILL");
+  const billNumber = await nextNumber(companyId, "AP_BILL", "BILL", { date: billDate });
   const bill = await prisma.apBill.create({
     data: {
       companyId,
@@ -480,6 +528,7 @@ export async function createBill(
       gross,
       expenseAccountId: input.expenseAccountId || undefined,
       description: input.description,
+      branchId,
       sourceModule: "AP",
       sourceDocumentType: "ApBill",
       createdByErpUserId: actor.erpUserId,
@@ -499,6 +548,9 @@ export async function createBill(
                 taxRate: l.taxRate,
                 tax: l.tax,
                 accountId: l.accountId,
+                itemId: l.itemId ?? null,
+                costCentre: l.costCentre ?? null,
+                project: l.project ?? null,
               })),
             },
           }
@@ -529,6 +581,10 @@ async function postBillJournal(companyId: string, billId: string, actor: Actor) 
   const defaults = await defaultsFor(companyId);
   const expenseAccountId = bill.expenseAccountId || supplier.defaultExpenseAccountId || undefined;
   let lines: JournalLineDraft[];
+  // Goods this company keeps in stock are an asset until sold, whatever account the line shows.
+  const stocked = await stock.stockLineNumbers(companyId, bill.lines);
+  const stockAccountId = stocked.size ? (await inventoryConfig(companyId)).accounts.inventoryAssetId : null;
+  if (stocked.size && !stockAccountId) throw new Error("Inventory asset account is not configured");
   if (bill.lines.length) {
     // Tax accounts follow the tax codes as they are when the bill posts; rates and amounts were fixed on entry.
     const codes = [...new Set(bill.lines.map((l) => l.taxCode).filter(Boolean) as string[])];
@@ -544,7 +600,9 @@ async function postBillJournal(companyId: string, billId: string, actor: Actor) 
         taxCode: l.taxCode,
         taxRate: Number(l.taxRate),
         tax: money(l.tax),
-        accountId: l.accountId,
+        accountId: stocked.has(l.lineNumber) ? stockAccountId! : l.accountId,
+        costCentre: l.costCentre,
+        project: l.project,
         taxAccountId: taxCodes.find((c) => c.code === l.taxCode)?.glAccountId ?? null,
       })),
       apAccountId: supplier.apAccountId,
@@ -571,6 +629,7 @@ async function postBillJournal(companyId: string, billId: string, actor: Actor) 
       sourceDocumentId: bill.id,
       sourceDocumentNumber: billNumber,
       supplierRef: supplier.id,
+      branchId: bill.branchId,
       lines,
     },
     actor,
@@ -589,7 +648,16 @@ async function postBillJournal(companyId: string, billId: string, actor: Actor) 
       credit: gross,
     });
   });
+  if (stocked.size) {
+    await stock.recordBillStock(
+      companyId,
+      { type: "ApBill", id: bill.id, number: billNumber, date: billDate, description: "", branchId: bill.branchId },
+      { journalId: posted.id, rate: Number(bill.exchangeRate), lines: bill.lines.map((l) => ({ lineNumber: l.lineNumber, itemId: l.itemId, quantity: Number(l.quantity), net: money(l.net), costCentre: l.costCentre, project: l.project })) },
+      actor,
+    );
+  }
   await audit(companyId, actor, "POST", "ApBill", bill.id, { billNumber, supplierInvoiceNumber, gross });
+  await useCreditsOnBill(companyId, bill.id, actor);
 }
 
 export async function listBills(companyId: string, filter: { status?: "OPEN" | "ALL"; supplierId?: string; tag?: string } = {}) {
@@ -723,7 +791,7 @@ export async function createPayment(
     journalCurrency = fx.functional;
     journalRate = 1;
   }
-  const paymentNumber = await nextNumber(companyId, "AP_PAYMENT", "PAY");
+  const paymentNumber = await nextNumber(companyId, "AP_PAYMENT", "PAY", { date: paymentDate });
   const payment = await prisma.apPayment.create({
     data: {
       companyId,
@@ -916,6 +984,7 @@ export async function createCreditNote(
     description?: string;
     /** Category and item lines, priced like a bill's; each credits its own expense account. */
     lines?: DocumentLineInput[];
+    branchId?: string | null;
     /** Stock sent back to the supplier; it leaves inventory at valuation cost. */
     returnedItems?: Array<{ itemId: string; locationId: string; quantity: number }>;
   },
@@ -950,7 +1019,8 @@ async function createCreditNoteInTransaction(
   // A credit on a bill goes back at the bill's own rate, so payables clear exactly.
   const fx = await resolveDocumentMoney(companyId, { partyCurrency: supplier.currency, documentCurrency: bill?.currency, date: noteDate, rate: bill ? Number(bill.exchangeRate) : input.exchangeRate });
   const defaults = await defaultsFor(companyId);
-  const creditNoteNumber = await nextNumber(companyId, "AP_CREDIT_NOTE", "SCN");
+  const branchId = (await locationOf(companyId, input.branchId)) ?? bill?.branchId ?? undefined;
+  const creditNoteNumber = await nextNumber(companyId, "AP_CREDIT_NOTE", "SCN", { date: noteDate });
   const note = await prisma.apCreditNote.create({
     data: {
       companyId,
@@ -968,19 +1038,24 @@ async function createCreditNoteInTransaction(
       // A credit raised on a bill is applied to it at once; otherwise it waits on account.
       unapplied: bill ? 0 : gross,
       description: input.description,
+      branchId,
       createdByErpUserId: actor.erpUserId,
     },
   });
-  const stock = returned.length
+  const returnedStock = returned.length
     ? await recordSupplierReturn(companyId, { documentId: note.id, reference: creditNoteNumber, date: noteDate, items: returned })
     : null;
+  // Stock items on the lines go out of stock at cost; their amount meets it in the same account.
+  const stocked = await stock.stockLineNumbers(companyId, priced?.lines ?? []);
+  const returnAccount = stocked.size ? await stock.supplierReturnAccount(companyId) : null;
+  const creditLines = (priced?.lines ?? []).map((l) => (stocked.has(l.lineNumber) ? { ...l, accountId: returnAccount } : l));
   // Stock leaves at its functional cost, so a stock return posts in functional currency whatever the supplier's.
   const grossHome = roundMoney(gross * fx.rate);
   const taxHome = roundMoney(tax * fx.rate);
-  const lines = stock
-    ? buildSupplierReturnLines((await inventoryConfig(companyId)).accounts, { net: roundMoney(grossHome - taxHome), tax: taxHome, cost: stock.cost, apAccountId: supplier.apAccountId, returnsAccountId: bill?.expenseAccountId })
+  const lines = returnedStock
+    ? buildSupplierReturnLines((await inventoryConfig(companyId)).accounts, { net: roundMoney(grossHome - taxHome), tax: taxHome, cost: returnedStock.cost, apAccountId: supplier.apAccountId, returnsAccountId: bill?.expenseAccountId })
     : priced
-      ? await linedCreditNoteJournal(companyId, defaults, priced.lines, supplier, bill?.expenseAccountId)
+      ? await linedCreditNoteJournal(companyId, defaults, creditLines, supplier, bill?.expenseAccountId)
       : buildApCreditNoteLines(defaults, { net, tax, apAccountId: supplier.apAccountId, returnsAccountId: bill?.expenseAccountId });
   const posted = await postBalanced(
     companyId,
@@ -988,18 +1063,19 @@ async function createCreditNoteInTransaction(
       journalDate: noteDate,
       description: input.description || `Supplier credit note ${creditNoteNumber}`,
       referenceNumber: input.supplierReference || creditNoteNumber,
-      currencyCode: stock ? fx.functional : fx.currency,
-      exchangeRate: stock ? 1 : fx.rate,
+      currencyCode: returnedStock ? fx.functional : fx.currency,
+      exchangeRate: returnedStock ? 1 : fx.rate,
       sourceDocumentType: "ApCreditNote",
       sourceDocumentId: note.id,
       sourceDocumentNumber: creditNoteNumber,
       supplierRef: supplier.id,
+      branchId,
       lines,
     },
     actor,
   );
-  if (stock) {
-    await prisma.inventoryMovement.updateMany({ where: { id: { in: stock.movements.map((m) => m.id) } }, data: { journalId: posted.id } });
+  if (returnedStock) {
+    await prisma.inventoryMovement.updateMany({ where: { id: { in: returnedStock.movements.map((m) => m.id) } }, data: { journalId: posted.id } });
   }
   await prisma.$transaction(async (tx) => {
     await tx.apCreditNote.update({ where: { id: note.id }, data: { journalId: posted.id } });
@@ -1019,6 +1095,9 @@ async function createCreditNoteInTransaction(
       credit: 0,
     });
   });
+  if (stocked.size) {
+    await stock.recordSupplierCreditStock(companyId, { type: "ApCreditNote", id: note.id, number: creditNoteNumber, date: noteDate, description: "", branchId }, { billId: bill?.id, lines: priced!.lines.map((l) => ({ line: l.lineNumber, itemId: l.itemId, quantity: l.quantity, costCentre: l.costCentre, project: l.project })) }, actor);
+  }
   await audit(companyId, actor, "POST", "ApCreditNote", note.id, { creditNoteNumber, gross, billId: bill?.id });
   return prisma.apCreditNote.findUniqueOrThrow({ where: { id: note.id } });
 }
@@ -1074,9 +1153,9 @@ export async function createDebitNote(
   const defaults = await defaultsFor(companyId);
   const lines = buildApDebitNoteLines(defaults, { net, tax, apAccountId: supplier.apAccountId, expenseAccountId });
   const dueDate = input.dueDate ? new Date(input.dueDate) : new Date(noteDate.getTime() + supplier.creditPeriodDays * DAY);
-  const debitNoteNumber = await nextNumber(companyId, "AP_DEBIT_NOTE", "SDN");
+  const debitNoteNumber = await nextNumber(companyId, "AP_DEBIT_NOTE", "SDN", { date: noteDate });
   // A debit note is payable like a bill, so it is carried as a bill for allocation and ageing.
-  const billNumber = await nextNumber(companyId, "AP_BILL", "BILL");
+  const billNumber = await nextNumber(companyId, "AP_BILL", "BILL", { date: noteDate });
   const note = await prisma.apDebitNote.create({
     data: {
       companyId,
@@ -1174,7 +1253,7 @@ export async function createAdvance(
   const method = input.method ?? "BANK";
   const defaults = await defaultsFor(companyId);
   const lines = buildSupplierAdvanceLines(defaults, amount, method);
-  const advanceNumber = await nextNumber(companyId, "AP_ADVANCE", "ADV");
+  const advanceNumber = await nextNumber(companyId, "AP_ADVANCE", "ADV", { date: advanceDate });
   const advance = await prisma.apAdvance.create({
     data: {
       companyId,
@@ -1486,11 +1565,14 @@ async function voidBillOnce(companyId: string, billId: string, input: { reason: 
   }
   const original = await prisma.journalLine.findMany({ where: { journalId: bill.journalId }, orderBy: { lineNumber: "asc" } });
   if (!original.length) throw new Error("The bill's journal has no lines");
-  const lines: JournalLineDraft[] = original.map((line) => ({
+  const currency = await reversalCurrency(companyId, bill.journalId);
+  // The journal is posted back in the bill's own currency, so its amounts must be in that currency too.
+  const entered = linesInJournalCurrency(original, currency.exchangeRate ?? 1);
+  const lines: JournalLineDraft[] = original.map((line, i) => ({
     accountId: line.accountId,
     description: `Void: ${line.description ?? "bill"}`,
-    debit: money(line.credit),
-    credit: money(line.debit),
+    debit: entered[i].credit,
+    credit: entered[i].debit,
     taxCode: line.taxCode ?? undefined,
     customerRef: line.customerRef ?? undefined,
     supplierRef: line.supplierRef ?? undefined,
@@ -1504,7 +1586,7 @@ async function voidBillOnce(companyId: string, billId: string, input: { reason: 
       journalDate: voidDate,
       description: `Void bill ${bill.billNumber} — ${reason}`,
       referenceNumber: bill.supplierInvoiceNumber || bill.billNumber,
-      ...(await reversalCurrency(companyId, bill.journalId)),
+      ...currency,
       sourceDocumentType: "ApBillVoid",
       sourceDocumentId: bill.id,
       sourceDocumentNumber: bill.billNumber,
@@ -1527,6 +1609,13 @@ async function voidBillOnce(companyId: string, billId: string, input: { reason: 
       credit: 0,
     });
   });
+  await stock.undoPurchase(
+    companyId,
+    { type: "ApBill", id: bill.id, number: bill.billNumber },
+    { type: "ApBillVoid", id: bill.id, number: bill.billNumber, date: voidDate, description: "", branchId: bill.branchId },
+    posted.id,
+    actor,
+  );
   await audit(companyId, actor, "VOID", "ApBill", bill.id, { status: "REVERSED", journalId: posted.id, reason }, { status: "POSTED" });
   return { billId: bill.id, journalId: posted.id, status: "REVERSED" as const };
 }
@@ -1763,7 +1852,7 @@ export async function syncSupplierBillToSubledger(eventId: string) {
   const due = typeof meta.dueDate === "string" && !Number.isNaN(Date.parse(meta.dueDate))
     ? new Date(meta.dueDate)
     : new Date(event.occurredAt.getTime() + supplier.creditPeriodDays * DAY);
-  const billNumber = await nextNumber(event.companyId, "AP_BILL", "BILL");
+  const billNumber = await nextNumber(event.companyId, "AP_BILL", "BILL", { date: event.occurredAt });
   const { accounts } = await inventoryConfig(event.companyId);
   const grniCleared = accounts.grniId
     ? await prisma.journalLine.aggregate({ where: { journalId: event.journalId, accountId: accounts.grniId }, _sum: { debit: true } })
@@ -1844,7 +1933,7 @@ export async function syncSupplierPaymentToSubledger(eventId: string) {
     : poReference
       ? await prisma.apBill.findMany({ where: { companyId: event.companyId, supplierId: supplier.id, poReference, status: "POSTED" }, orderBy: [{ billDate: "asc" }, { createdAt: "asc" }] })
       : [];
-  const paymentNumber = await nextNumber(event.companyId, "AP_PAYMENT", "PAY");
+  const paymentNumber = await nextNumber(event.companyId, "AP_PAYMENT", "PAY", { date: event.occurredAt });
 
   return prisma.$transaction(async (tx) => {
     let left = amount;
@@ -2234,7 +2323,7 @@ export async function recordExpenseOnAccount(
 ) {
   const supplier = await getSupplier(companyId, expense.supplierId);
   const gross = money(expense.grossAmount as never);
-  const billNumber = await nextNumber(companyId, "AP_BILL", "BILL");
+  const billNumber = await nextNumber(companyId, "AP_BILL", "BILL", { date: expense.expenseDate });
   const dueDate = new Date(expense.expenseDate.getTime() + supplier.creditPeriodDays * DAY);
   return prisma.$transaction(async (tx) => {
     const bill = await tx.apBill.create({

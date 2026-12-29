@@ -34,6 +34,8 @@ export async function customerCosts(companyId: string, customerId: string) {
       billDate: l.bill.billDate,
       supplierName: l.bill.supplier.name,
       description: l.description,
+      /** The project code on the line, if it has one */
+      project: l.project,
       currency: l.bill.currency,
       amount: money(l.net),
       /** In the functional currency, which is what an invoice line charges by default. */
@@ -87,7 +89,7 @@ export async function purchaseOrderPdf(companyId: string, id: string) {
     { kind: "pairs", rows: [["Net", pdfMoney(doc.net)], ["Tax", pdfMoney(doc.tax)], [`Total (${doc.currency})`, pdfMoney(doc.total)]] },
     ...(doc.note ? ([{ kind: "space" }, { kind: "text", text: doc.note }] as PdfBlock[]) : []),
   ];
-  return { filename: `purchase-order-${doc.number.replace(/[^A-Za-z0-9._-]+/g, "-")}.pdf`, pdf: renderPdf({ title: header.name, subtitle: header.subtitle, blocks, footer: `Purchase order ${doc.number}` }), doc };
+  return { filename: `purchase-order-${doc.number.replace(/[^A-Za-z0-9._-]+/g, "-")}.pdf`, pdf: renderPdf({ title: header.name, subtitle: header.subtitle, logo: header.logo, accent: header.accent, blocks, footer: `Purchase order ${doc.number}` }), doc };
 }
 
 async function sender(companyId: string) {
@@ -109,7 +111,7 @@ export async function emailPurchaseOrder(companyId: string, id: string, input: {
   const from = await sender(companyId);
   const message = input.message?.trim() || (await expensePrefs(companyId)).message || `Please find attached purchase order ${doc.number}.`;
   const subject = `Purchase order ${doc.number} from ${from.name}`;
-  const sent = await sendMail({ to, replyTo: from.replyTo, fromName: from.name, subject, text: [`Dear ${doc.partyName},`, "", message, "", `Order total: ${doc.currency} ${money(doc.total).toLocaleString("en-US")}`, "", from.name].join("\n"), attachments: [{ filename, content: pdf, contentType: "application/pdf" }] });
+  const sent = await sendMail({ companyId, to, replyTo: from.replyTo, fromName: from.name, subject, text: [`Dear ${doc.partyName},`, "", message, "", `Order total: ${doc.currency} ${money(doc.total).toLocaleString("en-US")}`, "", from.name].join("\n"), attachments: [{ filename, content: pdf, contentType: "application/pdf" }] });
   await recordEmail(companyId, actor, "CommercialDocument", doc.id, { kind: "PURCHASE_ORDER", number: doc.number, to, subject });
   return { ...sent, to, subject };
 }
@@ -125,7 +127,7 @@ export async function emailRemittance(companyId: string, paymentId: string, inpu
   const { filename, pdf } = await print.remittancePdf(companyId, paymentId);
   const message = input.message?.trim() || (await expensePrefs(companyId)).message || `Please find attached remittance advice for payment ${payment.paymentNumber}.`;
   const subject = `Payment ${payment.paymentNumber} from ${from.name}`;
-  const sent = await sendMail({ to, replyTo: from.replyTo, fromName: from.name, subject, text: [`Dear ${payment.supplier.contactPerson || payment.supplier.name},`, "", message, "", from.name].join("\n"), attachments: [{ filename, content: pdf, contentType: "application/pdf" }] });
+  const sent = await sendMail({ companyId, to, replyTo: from.replyTo, fromName: from.name, subject, text: [`Dear ${payment.supplier.contactPerson || payment.supplier.name},`, "", message, "", from.name].join("\n"), attachments: [{ filename, content: pdf, contentType: "application/pdf" }] });
   await recordEmail(companyId, actor, "ApPayment", payment.id, { kind: "REMITTANCE", number: payment.paymentNumber, to, subject });
   return { ...sent, to, subject };
 }

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   PRIMARY RIBBONS - LIST MOCKUPS STYLES (57 - 70)
+   PRIMARY RIBBONS - LIST STYLES
    ========================================================================== */
 
 /* --- 57 & 58: ALL LISTS DIRECTORY --- */
@@ -145,7 +145,7 @@
   color: #0c1c38;
 }
 
-/* --- SLIDE-OVER DRAWER (Mockup 61, 62, 67, 68, 70) --- */
+/* --- SLIDE-OVER DRAWER --- */
 .ee-drawer-backdrop {
   position: fixed;
   inset: 0;
@@ -521,21 +521,21 @@
   color: #111827;
 }
 
-/* Shared Modern Table matching mockups */
-.ee-mockup-table-wrap {
+/* Shared list table */
+.ee-list-table-wrap {
   background: #ffffff;
   border: 1px solid #e5eaf2;
   border-radius: 8px;
   overflow: hidden;
 }
 
-.ee-mockup-table {
+.ee-list-table {
   width: 100%;
   border-collapse: collapse;
   text-align: left;
 }
 
-.ee-mockup-table th {
+.ee-list-table th {
   background: #eef4fc;
   color: #0c1c38;
   font-size: var(--fs-sm);
@@ -548,7 +548,7 @@
   line-height: 1.35;
 }
 
-.ee-mockup-table td {
+.ee-list-table td {
   padding: 14px 16px;
   font-size: var(--fs-md);
   color: #1e293b;
@@ -931,7 +931,7 @@
   display: block;
 }
 
-/* Custom fields drawer specifics (Mockup 67 & 68) */
+/* Custom fields drawer specifics */
 .ee-cf-category-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1070,7 +1070,7 @@
   background: #f1f5f9;
 }
 
-/* Rules Drawer Specifics (Mockup 70) */
+/* Rules Drawer Specifics */
 .ee-rule-drawer-top-actions {
   display: flex;
   align-items: center;
@@ -1149,5 +1149,5 @@
 .ee-rule-preview { margin-bottom: 18px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); font-size: var(--fs-sm); }
 .ee-rule-preview > div { display: flex; justify-content: space-between; gap: 12px; padding-top: 4px; }
 /* An open row menu may hang below the table. */
-.ee-mockup-table-wrap:has(details[open]) { overflow: visible; }
-.ee-mockup-table .ee-link-btn { white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+.ee-list-table-wrap:has(details[open]) { overflow: visible; }
+.ee-list-table .ee-link-btn { white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }

@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { OpenLink } from "../components/OpenLink";
 import { type Column, DataTable } from "../components/DataTable";
 import { Select } from "../components/Select";
 import { EmptyState, Field, Loadable, PageHeader, Pagination } from "../components/ui";
@@ -14,7 +15,7 @@ import type { InventoryLocation, InventoryMovement, InventoryMovementPage } from
 const PAGE_SIZE = 50;
 
 export function InventoryMovements() {
-  const { currency } = useCompany();
+  const { currency, ownsStock } = useCompany();
   const { query } = useLocation();
   const show = query.get("show") ?? "all";
   const itemId = query.get("itemId") ?? "";
@@ -100,9 +101,9 @@ export function InventoryMovements() {
       className: "hide-sm nowrap",
       render: (m) =>
         m.journalId ? (
-          <Link to={`/journals?id=${m.journalId}`} onClick={(e) => e.stopPropagation()}>
+          <OpenLink to={`JOURNAL:${m.journalId}`}>
             {m.journalNumber}
-          </Link>
+          </OpenLink>
         ) : (
           <span className={postingStatus(m) === "Not posted" ? "text-warning" : "muted"}>{postingStatus(m)}</span>
         ),
@@ -120,7 +121,7 @@ export function InventoryMovements() {
 
   return (
     <>
-      <PageHeader title="Stock movements" description="Every stock movement from Excel Edge, with the cost Accounting gave it and the journal it posted." />
+      <PageHeader title="Stock movements" description={ownsStock ? "Everything that came into or left stock, what it was worth, and the journal it posted." : "Every stock movement from Excel Edge, with the cost Accounting gave it and the journal it posted."} />
 
       <div className="filter-bar">
         <input className="input search" type="search" placeholder="Search item, SKU or reference" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search movements" />
@@ -174,7 +175,7 @@ export function InventoryMovements() {
               showPagination={false}
               empty={
                 total === 0 && show === "all" && !itemId && !locationId && !from && !to && !query.get("q") ? (
-                  <EmptyState title="No stock movements yet" body="Movements appear here as Excel Edge receives, sells, adjusts and transfers stock." />
+                  <EmptyState title="No stock movements yet" body={ownsStock ? "Bills, invoices, returns and adjustments of stock items appear here." : "Movements appear here as Excel Edge receives, sells, adjusts and transfers stock."} />
                 ) : (
                   <EmptyState title="No movements match" body="Try a different search, branch, date range or type." />
                 )

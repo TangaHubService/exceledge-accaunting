@@ -4,7 +4,10 @@ import { createApp } from "../src/app";
 import { defaultsFor } from "../src/lib/documents";
 import { prisma } from "../src/lib/prisma";
 import { runIntegrityScan } from "../src/modules/integrity/integrity.service";
+import { pinToday } from "./clock";
 import { activateCompany, resetCompany } from "./helpers";
+
+pinToday("2026-12-28");
 
 const app = createApp();
 const orgId = 94096;

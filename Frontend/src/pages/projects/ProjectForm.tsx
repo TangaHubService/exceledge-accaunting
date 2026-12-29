@@ -1,11 +1,11 @@
-import { ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Sparkles, ThumbsDown, ThumbsUp, Trash2, Upload, X } from "lucide-react";
+import { Paperclip, ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, Trash2, Upload, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { AddCustomerDrawer } from "../../components/customers/AddCustomerDrawer";
 import { useFeedback } from "../../components/feedback";
 import { Select } from "../../components/Select";
-import { CancelButton, fileSize, Modal, PartySelect, SplitButton, TField, TxnFooter, TxnPage, useValidation, ValidationSummary } from "../../components/txn/TxnKit";
+import { CancelButton, fileSize, PartySelect, SplitButton, TField, TxnFooter, TxnPage, useValidation, ValidationSummary } from "../../components/txn/TxnKit";
 import { navigate } from "../../lib/router";
-import { fileToDataUrl, getProject, nextProjectCode, type Project, PROJECT_FILE_MAX, saveProjectAndWait, PROJECT_STATUSES, type ProjectFile, type ProjectStatus, saveProject, useProjects } from "../../lib/projects";
+import { fileToDataUrl, getProject, nextProjectCode, type Project, PROJECT_FILE_MAX, saveProjectAndWait, PROJECT_STATUSES, type ProjectFile, type ProjectStatus, useProjects } from "../../lib/projects";
 import { useSession } from "../../lib/session";
 import { customerOptions, emailListValid, newId, useCustomers } from "../../lib/txn";
 import { yup } from "../../lib/validation";
@@ -26,12 +26,10 @@ export function ProjectForm({ id }: { id?: string }) {
       : blank(),
   );
   const [files, setFiles] = useState<ProjectFile[]>(existing?.files ?? []);
-  const [agentOpen, setAgentOpen] = useState(true);
+  const [filesOpen, setFilesOpen] = useState(true);
   const [detailsOpen, setDetailsOpen] = useState(true);
   const [customOpen, setCustomOpen] = useState(Boolean(existing?.customFields.length));
   const [adding, setAdding] = useState(false);
-  const [about, setAbout] = useState(false);
-  const [helpful, setHelpful] = useState<"" | "up" | "down">("");
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const set = <K extends keyof Form>(k: K, val: Form[K]) => (setForm((f) => ({ ...f, [k]: val })), v.clear(k));
@@ -130,17 +128,16 @@ export function ProjectForm({ id }: { id?: string }) {
       onClose={() => navigate(existing ? `/projects/${existing.id}` : "/projects")}
       actions={["close"]}
       left={
-        agentOpen ? (
-          <aside className="txn-autofill" aria-label="Project Management Agent" style={{ width: 400, background: "#fff" }}>
+        filesOpen ? (
+          <aside className="txn-autofill" aria-label="Project files" style={{ width: 400, background: "#fff" }}>
             <div className="txn-autofill-head" style={{ borderBottom: "1px solid #dfe7f5" }}>
-              <Sparkles size={26} />
-              <strong>Project Management Agent</strong>
-              <span className="txn-beta">BETA</span>
-              <button type="button" className="txn-icon sm" aria-label="Collapse panel" onClick={() => setAgentOpen(false)}>
+              <Paperclip size={22} />
+              <strong>Files</strong>
+              <button type="button" className="txn-icon sm" aria-label="Collapse panel" onClick={() => setFilesOpen(false)}>
                 <ChevronsLeft size={18} />
               </button>
             </div>
-            <p style={{ fontSize: "var(--fs-xl)", margin: "16px 0" }}>Upload files like contracts, estimates, or proposals to add project details.</p>
+            <p style={{ fontSize: "var(--fs-xl)", margin: "16px 0" }}>Keep contracts, estimates and proposals with the project.</p>
             <div
               className={`txn-autofill-drop ${over ? "over" : ""}`}
               style={{ flex: "none", textAlign: "left" }}
@@ -171,25 +168,11 @@ export function ProjectForm({ id }: { id?: string }) {
                 ))}
               </ul>
             ) : null}
-            <p style={{ fontSize: "var(--fs-lg)", margin: "16px 10px" }}>Files you upload will be saved as project attachments and will remain accessible for your use.</p>
-            <div className="txn-autofill-foot" style={{ marginTop: "auto", display: "flex", alignItems: "center", gap: 14, justifyContent: "space-between" }}>
-              <button type="button" className="txn-link" style={{ textDecoration: "underline" }} onClick={() => setAbout(true)}>
-                About project assistance
-              </button>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                <span className="muted">Is this helpful?</span>
-                <button type="button" className={`txn-icon sm ${helpful === "up" ? "txn-icon-box on" : ""}`} aria-label="Helpful" aria-pressed={helpful === "up"} onClick={() => (setHelpful("up"), toast("Thanks for the feedback"))}>
-                  <ThumbsUp size={18} />
-                </button>
-                <button type="button" className={`txn-icon sm ${helpful === "down" ? "txn-icon-box on" : ""}`} aria-label="Not helpful" aria-pressed={helpful === "down"} onClick={() => (setHelpful("down"), toast("Thanks — we'll use this to improve"))}>
-                  <ThumbsDown size={18} />
-                </button>
-              </span>
-            </div>
+            <p style={{ fontSize: "var(--fs-lg)", margin: "16px 10px" }}>They are uploaded when you save the project.</p>
           </aside>
         ) : (
           <div style={{ borderRight: "1px solid #dfe7f5", padding: "14px 8px" }}>
-            <button type="button" className="txn-icon txn-icon-box" aria-label="Open Project Management Agent" onClick={() => setAgentOpen(true)}>
+            <button type="button" className="txn-icon txn-icon-box" aria-label="Open project files" onClick={() => setFilesOpen(true)}>
               <ChevronsRight size={18} />
             </button>
           </div>
@@ -286,12 +269,6 @@ export function ProjectForm({ id }: { id?: string }) {
             setForm((f) => ({ ...f, customerId: c.id, email: f.email || c.email || "" }));
           }}
         />
-      ) : null}
-      {about ? (
-        <Modal title="About project assistance" onClose={() => setAbout(false)}>
-          <p style={{ margin: 0 }}>Files you add here are kept with the project as attachments, so contracts, estimates and proposals stay in one place.</p>
-          <p style={{ margin: 0 }}>Enter the project details on the right — they aren't read from the files automatically yet.</p>
-        </Modal>
       ) : null}
     </TxnPage>
   );

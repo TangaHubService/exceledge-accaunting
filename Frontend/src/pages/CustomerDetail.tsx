@@ -13,8 +13,9 @@ import { useFeedback } from "../components/feedback";
 import { SummaryRows } from "../components/forms";
 import { Select } from "../components/Select";
 import { Badge, Drawer, EmptyState, Field, ErrorState, Loadable, Menu, PageHeader, Pagination, SkeletonRows } from "../components/ui";
+import { BookEntries } from "../components/BookEntries";
 import { PartyCurrency, usePartyCurrency } from "../lib/company";
-import { amount, date, dateTime, humanize, plural, toNumber } from "../lib/format";
+import { amount, date, dateTime, humanize, isoDay, plural, toNumber } from "../lib/format";
 import { usePagedResource } from "../lib/pagination";
 import { Link, navigate, setQueryParam, useLocation } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
@@ -1125,7 +1126,7 @@ function NotesAndActivity({ customerId, manage, onOpen }: { customerId: string; 
 
 /* ── Payment / credit note / debit note / deposit detail ─ */
 
-function TxnDrawer({
+export function TxnDrawer({
   type,
   id,
   onClose,
@@ -1138,8 +1139,8 @@ function TxnDrawer({
   onOpenInvoice: (invoiceId: string) => void;
   onReverse?: (d: { id: string; number: string; total: number }) => void;
 }) {
-  const currency = usePartyCurrency();
   const detail = useResource<CustomerTxnDetail>(`/api/v1/ar/transactions/${type}/${id}`);
+  const currency = usePartyCurrency(detail.data?.currency);
   const d = detail.data;
   return (
     <Drawer
@@ -1192,6 +1193,7 @@ function TxnDrawer({
             ) : (
               <p className="muted small">{type === "DEBIT_NOTE" ? "Debit notes are charges, not applied to invoices." : "Not applied to any invoice yet."}</p>
             )}
+            <BookEntries kind={type} id={id} />
           </>
         )}
       </Loadable>
@@ -1219,7 +1221,7 @@ const COMMERCIAL_LABEL: Record<string, string> = {
 
 type ProgressLine = { lineId: string; description: string; quantity: number; billed: number; remaining: number; billedPercent: number };
 
-function CommercialDrawer({
+export function CommercialDrawer({
   id,
   manage,
   onClose,
@@ -1586,7 +1588,7 @@ function MergeDrawer({ customer: c, onClose }: { customer: Customer; onClose: ()
 
 function Statements({ customer: c, manage, onSent }: { customer: Customer; manage: boolean; onSent: () => void }) {
   const [emailing, setEmailing] = useState(false);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = isoDay();
   const [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`);
   const [to, setTo] = useState(today);
   return (

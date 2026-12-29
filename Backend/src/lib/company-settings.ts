@@ -64,3 +64,23 @@ export async function timePrefs(companyId: string) {
     billable: sheet.billable !== false,
   };
 }
+
+export const AUTO_INVOICE = ["Off", "Every Monday", "First day of the month"] as const;
+
+/** Every Advanced setting the server acts on. A company that never opened the screen keeps the old behaviour. */
+export async function advancedPrefs(companyId: string) {
+  const [automation, other] = await Promise.all(["adv-automation", "adv-other"].map((s) => companySettings(companyId, s)));
+  return {
+    autoSupplierCredits: on(automation.autoPay),
+    autoInvoice: ((AUTO_INVOICE as readonly unknown[]).includes(automation.unbilled) ? automation.unbilled : "Off") as (typeof AUTO_INVOICE)[number],
+    prefillBills: on(automation.prefill),
+    uniqueCheques: other.cheque !== false,
+    warnJournalNumber: on(other.journal),
+  };
+}
+
+/** Both send company data to an outside AI service, so each is off until the company turns it on. */
+export async function aiPrefs(companyId: string) {
+  const values = await companySettings(companyId, "ai");
+  return { receiptReading: on(values.receiptReading), assistant: on(values.assistant) };
+}

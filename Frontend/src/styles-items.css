@@ -39,3 +39,9 @@
   .ps-types, .ps-stock { grid-template-columns: 1fr; }
   .ps-card { flex: 1 1 140px; min-width: 0; }
 }
+.ps-types:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ps-stock:has(> :nth-child(4)) { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+.ps-bundle { display: grid; gap: 10px; justify-items: start; margin: 4px 0 18px; }
+.ps-bundle h3 { margin: 0; font-size: inherit; font-weight: 600; }
+.ps-bundle-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 36px; gap: 8px; width: 100%; align-items: center; }
+@media (max-width: 640px) { .ps-types:has(> :nth-child(4)) { grid-template-columns: 1fr; } }

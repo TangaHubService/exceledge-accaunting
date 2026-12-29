@@ -1,326 +1,200 @@
-import { ArrowRight, Download, Printer, Search, Settings, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Download, Printer } from "lucide-react";
+import { useState } from "react";
 import { useFeedback } from "../components/feedback";
-import { Drawer, EmptyState } from "../components/ui";
+import { Badge, Drawer, EmptyState, Loadable, PageHeader, Pagination } from "../components/ui";
+import { useT } from "../lib/i18n";
+import { entityHref, entityTypeLabel } from "../lib/approvals";
+import { date, dateTime, humanize } from "../lib/format";
+import { toQuery, usePagedResource, type Paged } from "../lib/pagination";
+import { useUserNames } from "../lib/people";
 import { Link } from "../lib/router";
-import { useResource, useSession } from "../lib/session";
-import type { AuditLogItem } from "../lib/tools-dummy";
+import { useSession } from "../lib/session";
 import type { AuditEvent } from "../lib/types";
 
 type AuditRow = AuditEvent & { ipAddress?: string | null };
+type AuditPage = Paged<AuditRow> & { users: number[]; entityTypes: string[] };
+
+const RANGES = ["Today", "This week", "This month", "Last month", "All dates"] as const;
+type Range = (typeof RANGES)[number];
+
+/** The period as exact times, so a day means the reader's own day. */
+function rangeOf(range: Range): { from?: string; to?: string } {
+  const now = new Date();
+  const [y, m, d] = [now.getFullYear(), now.getMonth(), now.getDate()];
+  if (range === "Today") return { from: new Date(y, m, d).toISOString() };
+  if (range === "This week") return { from: new Date(y, m, d - ((now.getDay() + 6) % 7)).toISOString() };
+  if (range === "This month") return { from: new Date(y, m, 1).toISOString() };
+  if (range === "Last month") return { from: new Date(y, m - 1, 1).toISOString(), to: new Date(new Date(y, m, 1).getTime() - 1).toISOString() };
+  return {};
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+/** A saved value in words: times as dates, a linked record by its name, a list by what is in it. */
+function show(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "string") return /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) ? (value.endsWith("T00:00:00.000Z") ? date(value) : dateTime(value)) : /^[A-Z]+(_[A-Z]+)+$/.test(value) ? humanize(value) : value;
+  if (Array.isArray(value)) return value.length ? value.map(show).join("\n") : "—";
+  if (!isRecord(value)) return String(value);
+  const label = value.name ?? value.documentNumber ?? value.number ?? value.description;
+  if (typeof label === "string" && label) return typeof value.code === "string" ? `${value.code} ${label}` : label;
+  return Object.entries(value).filter(([key, v]) => !INTERNAL.test(key) && v !== null && v !== "").map(([key, v]) => `${fieldName(key)}: ${show(v)}`).join("\n") || "—";
+}
+
+/** Links between database rows, which mean nothing to a reader. */
+const INTERNAL = /^id$|Id$|^updatedAt$/;
+
+/** "taxIdentificationNumber" as words. */
+const fieldName = (key: string) => humanize(key.replace(/([a-z\d])([A-Z])/g, "$1_$2"));
+
+function Changes({ event }: { event: AuditRow }) {
+  const t = useT();
+  const { beforeJson: before, afterJson: after } = event;
+  if ((before === null || before === undefined) && (after === null || after === undefined)) return <p className="muted">{t("No further details were recorded for this event.")}</p>;
+  const [b, a] = [isRecord(before) ? before : before == null ? {} : { value: before }, isRecord(after) ? after : after == null ? {} : { value: after }];
+  const both = before != null && after != null;
+  const keys = [...new Set([...Object.keys(b), ...Object.keys(a)])].filter((k) => !INTERNAL.test(k)).filter((k) => !both || JSON.stringify(b[k]) !== JSON.stringify(a[k]));
+  if (keys.length === 0) return <p className="muted">{t("Saved with no change to its details.")}</p>;
+  return (
+    <div className="table-wrap">
+      <table className="table audit-changes">
+        <thead>
+          <tr>
+            <th>{t("Detail")}</th>
+            {before != null && <th>{t("Before")}</th>}
+            {after != null && <th>{t("After")}</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {keys.map((k) => (
+            <tr key={k}>
+              <td>{fieldName(k)}</td>
+              {before != null && <td>{show(b[k])}</td>}
+              {after != null && <td>{show(a[k])}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 export function AuditLog() {
   const { download } = useSession();
   const { toast } = useFeedback();
+  const t = useT();
+  const who = useUserNames();
+  const [userId, setUserId] = useState("");
+  const [range, setRange] = useState<Range>("This month");
+  const [entityType, setEntityType] = useState("");
+  const [viewing, setViewing] = useState<AuditRow | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const params = { userId, entityType, ...rangeOf(range) };
+  const list = usePagedResource<AuditRow>("/api/v1/audit/page", params, { key: "audit" });
+  const page = list.data as AuditPage | undefined;
 
-  // Filter state matching Mockup 82
-  const [selectedUser, setSelectedUser] = useState("All Users");
-  const [dateRange, setDateRange] = useState("This Month");
-  const [eventCategory, setEventCategory] = useState("All events");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [viewingItem, setViewingItem] = useState<AuditLogItem | null>(null);
-
-  // Fetch backend audit events if any
-  const eventsResource = useResource<AuditRow[]>("/api/v1/audit?limit=500");
-
-  // Merge or adapt backend events into display items
-  const displayItems = useMemo<AuditLogItem[]>(() => {
-    const backendRows = eventsResource.data ?? [];
-
-    let combined: AuditLogItem[] = [];
-    if (backendRows.length > 0) {
-      combined = backendRows.map((e) => ({
-        id: e.id,
-        dateChanged: new Date(e.createdAt).toLocaleString("en-GB", {
-          day: "2-digit",
-          month: "short",
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: true,
-        }) + " Central Africa Time",
-        user: `User #${e.erpUserId}`,
-        event: `${e.action.replace(/_/g, " ")} ${e.entityType} ${e.entityId || ""}`,
-        hasViewHistory: true,
-      }));
+  async function exportCsv() {
+    setExporting(true);
+    try {
+      await download(`/api/v1/audit/export.csv${toQuery(params)}`, "audit-log.csv");
+    } catch (e) {
+      toast((e as Error).message, { error: true });
+    } finally {
+      setExporting(false);
     }
-
-    // Apply filters
-    const now = new Date();
-    const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-    const month = (back: number) => new Date(now.getFullYear(), now.getMonth() - back, 1).getTime();
-    const [from, to] =
-      dateRange === "Today" ? [day(now), Infinity]
-      : dateRange === "This Week" ? [day(now) - ((now.getDay() + 6) % 7) * 86_400_000, Infinity]
-      : dateRange === "This Month" ? [month(0), Infinity]
-      : dateRange === "Last Month" ? [month(1), month(0)]
-      : [0, Infinity];
-    const at = new Map(backendRows.map((e) => [e.id, new Date(e.createdAt).getTime()]));
-    return combined.filter((item) => {
-      const t = at.get(item.id) ?? 0;
-      if (t < from || t >= to) return false;
-      if (selectedUser !== "All Users" && item.user !== selectedUser) return false;
-      if (eventCategory !== "All events") {
-        if (eventCategory === "Sign in / out" && !item.event.toLowerCase().includes("sign")) return false;
-        if (eventCategory === "Automation" && item.user !== "User #0") return false;
-        if (eventCategory === "Accounts" && !item.event.toLowerCase().includes("account")) return false;
-      }
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        return (
-          item.event.toLowerCase().includes(q) ||
-          item.user.toLowerCase().includes(q) ||
-          item.dateChanged.toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [eventsResource.data, selectedUser, dateRange, eventCategory, searchQuery]);
-
-  function handleExport() {
-    const csvContent = [
-      "Date Changed,User,Event",
-      ...displayItems.map((i) => `"${i.dateChanged}","${i.user}","${i.event}"`),
-    ].join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `audit-log-${Date.now()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast("Audit log exported to CSV.");
   }
 
-  function handlePrint() {
-    window.print();
-  }
-
+  const href = viewing && entityHref(viewing.entityType, viewing.entityId);
   return (
-    <div className="ee-tools-page">
-      {/* Header matching Mockup 82 */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20 }}>
-        <h1 style={{ fontSize: "var(--fs-4xl)", fontWeight: 700, color: "#0c1c38", margin: 0, letterSpacing: "-0.02em" }}>
-          Audit Log
-        </h1>
-        <button
-          type="button"
-          className="ee-btn-outline"
-          onClick={() => {
-            setEventCategory("Automation");
-          }}
-        >
-          Automation audit log <ArrowRight size={16} />
-        </button>
+    <>
+      <PageHeader
+        title={t("Audit log")}
+        description={t("Every change made in this company, who made it and when. Entries can't be edited or deleted.")}
+        actions={
+          <>
+            <button type="button" className="btn" disabled={exporting} onClick={() => void exportCsv()}>
+              <Download size={16} aria-hidden="true" /> {t("Export CSV")}
+            </button>
+            <button type="button" className="btn" onClick={() => window.print()}>
+              <Printer size={16} aria-hidden="true" /> {t("Print")}
+            </button>
+          </>
+        }
+      />
+      <div className="filter-bar no-print">
+        <label className="field">
+          <span className="field-label">{t("Person")}</span>
+          <select className="input" value={userId} onChange={(e) => setUserId(e.target.value)}>
+            <option value="">{t("Everyone")}</option>
+            {(page?.users ?? []).map((u) => (
+              <option key={u} value={u}>{who(u)}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-label">{t("Date")}</span>
+          <select className="input" value={range} onChange={(e) => setRange(e.target.value as Range)}>
+            {RANGES.map((r) => (
+              <option key={r} value={r}>{t(r)}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span className="field-label">{t("Kind of record")}</span>
+          <select className="input" value={entityType} onChange={(e) => setEntityType(e.target.value)}>
+            <option value="">{t("All records")}</option>
+            {(page?.entityTypes ?? []).map((k) => (
+              <option key={k} value={k}>{humanize(entityTypeLabel(k))}</option>
+            ))}
+          </select>
+        </label>
       </div>
-
-      {/* Filter toolbar matching Mockup 82 */}
-      <div className="ee-audit-toolbar">
-        <div className="ee-audit-filters">
-          {/* User dropdown */}
-          <div className="ee-audit-select-wrap">
-            <span className="ee-audit-select-label">User</span>
-            <select
-              className="ee-audit-select"
-              value={selectedUser}
-              onChange={(e) => setSelectedUser(e.target.value)}
-            >
-              <option value="All Users">All Users</option>
-              {[...new Set((eventsResource.data ?? []).map((e) => `User #${e.erpUserId}`))].map((u) => (
-                <option key={u} value={u}>{u}</option>
-              ))}
-            </select>
-          </div>
-
-          {/* Date Changed dropdown */}
-          <div className="ee-audit-select-wrap">
-            <span className="ee-audit-select-label">Date Changed</span>
-            <select
-              className="ee-audit-select"
-              value={dateRange}
-              onChange={(e) => setDateRange(e.target.value)}
-            >
-              <option value="This Month">This Month</option>
-              <option value="Today">Today</option>
-              <option value="This Week">This Week</option>
-              <option value="Last Month">Last Month</option>
-              <option value="All Dates">All Dates</option>
-            </select>
-          </div>
-
-          {/* Events dropdown */}
-          <div className="ee-audit-select-wrap">
-            <span className="ee-audit-select-label">Events</span>
-            <select
-              className="ee-audit-select"
-              value={eventCategory}
-              onChange={(e) => setEventCategory(e.target.value)}
-            >
-              <option value="All events">All events</option>
-              <option value="Sign in / out">Sign in / out</option>
-              <option value="Accounts">Accounts & Chart</option>
-              <option value="Automation">Automation</option>
-            </select>
-          </div>
-
-          {/* Search */}
-          <div className="ee-audit-select-wrap" style={{ flex: 1, maxWidth: 360 }}>
-            <span className="ee-audit-select-label">Search</span>
-            <div style={{ position: "relative" }}>
-              <Search size={15} color="#64748b" style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)" }} />
-              <input
-                type="search"
-                className="ee-audit-select"
-                style={{ width: "100%", paddingLeft: 32 }}
-                placeholder="Search audit events..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
+      <Loadable resource={list}>
+        {() =>
+          list.rows.length === 0 ? (
+            <div className="panel">
+              <EmptyState title={t("Nothing was recorded for this choice")} body={t("Choose another date, person or kind of record.")} />
             </div>
-          </div>
-        </div>
-
-        {/* Action icons on right */}
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <button
-            type="button"
-            className="ee-wf-filter-btn"
-            title="Export CSV"
-            onClick={handleExport}
-          >
-            <Download size={16} />
-          </button>
-          <button
-            type="button"
-            className="ee-wf-filter-btn"
-            title="Print audit log"
-            onClick={handlePrint}
-          >
-            <Printer size={16} />
-          </button>
-          <button
-            type="button"
-            className="ee-wf-filter-btn"
-            title="Settings"
-            onClick={() => toast("Audit log display settings.")}
-          >
-            <Settings size={16} />
-          </button>
-        </div>
-      </div>
-
-      {/* Table matching Mockup 82 */}
-      <div className="ee-tools-table-container">
-        <table className="ee-tools-table">
-          <thead>
-            <tr>
-              <th style={{ width: 340 }}>DATE CHANGED ↓</th>
-              <th style={{ width: 280 }}>USER</th>
-              <th>EVENT</th>
-              <th style={{ width: 100, textAlign: "right" }}>HISTORY</th>
-            </tr>
-          </thead>
-          <tbody>
-            {displayItems.length === 0 ? (
-              <tr>
-                <td colSpan={4} style={{ textAlign: "center", padding: 32, color: "#64748b" }}>
-                  No audit log events found matching the selected filters.
-                </td>
-              </tr>
-            ) : (
-              displayItems.map((item) => (
-                <tr key={item.id}>
-                  <td style={{ color: "#334155" }}>{item.dateChanged}</td>
-                  <td style={{ fontWeight: 600, color: "#0c1c38" }}>{item.user}</td>
-                  <td style={{ color: "#1e293b" }}>
-                    {item.eventLink ? (
-                      <>
-                        Added account{" "}
-                        <Link to={item.eventLink} style={{ color: "#0052ff", fontWeight: 600, textDecoration: "none" }}>
-                          Reconciliation Discrepancies
-                        </Link>
-                      </>
-                    ) : (
-                      item.event
-                    )}
-                  </td>
-                  <td style={{ textAlign: "right" }}>
-                    {item.hasViewHistory ? (
-                      <button
-                        type="button"
-                        style={{ background: "none", border: "none", color: "#0052ff", fontWeight: 600, cursor: "pointer", padding: "4px 8px" }}
-                        onClick={() => setViewingItem(item)}
-                      >
-                        View
-                      </button>
-                    ) : null}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* History Detail Drawer */}
-      {viewingItem && (
-        <>
-          <div
-            className="ee-backup-drawer-backdrop"
-            onClick={() => setViewingItem(null)}
-          />
-          <aside className="ee-backup-drawer" role="dialog" aria-modal="true">
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20 }}>
-              <h2 style={{ fontSize: "var(--fs-2xl)", fontWeight: 700, margin: 0, color: "#0c1c38" }}>
-                Audit event history
-              </h2>
-              <button
-                type="button"
-                style={{ background: "none", border: "none", cursor: "pointer", color: "#64748b" }}
-                onClick={() => setViewingItem(null)}
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div>
-                <span style={{ fontSize: "var(--fs-sm)", fontWeight: 600, color: "#64748b" }}>Date & Time</span>
-                <div style={{ fontSize: "var(--fs-md)", color: "#0c1c38" }}>{viewingItem.dateChanged}</div>
+          ) : (
+            <>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>{t("When")}</th>
+                      <th>{t("Person")}</th>
+                      <th>{t("What happened")}</th>
+                      <th className="hide-sm">{t("Record")}</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.rows.map((e) => (
+                      <tr key={e.id}>
+                        <td className="nowrap">{dateTime(e.createdAt)}</td>
+                        <td>{who(e.erpUserId)}</td>
+                        <td><Badge tone="neutral">{humanize(e.action)}</Badge></td>
+                        <td className="hide-sm">{humanize(entityTypeLabel(e.entityType))}</td>
+                        <td className="num">
+                          <button type="button" className="btn btn-sm" onClick={() => setViewing(e)}>{t("View")}</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              <div>
-                <span style={{ fontSize: "var(--fs-sm)", fontWeight: 600, color: "#64748b" }}>Initiated By</span>
-                <div style={{ fontSize: "var(--fs-md)", color: "#0c1c38", fontWeight: 600 }}>{viewingItem.user}</div>
-              </div>
-              <div>
-                <span style={{ fontSize: "var(--fs-sm)", fontWeight: 600, color: "#64748b" }}>Action Taken</span>
-                <div style={{ fontSize: "var(--fs-md)", color: "#0c1c38" }}>{viewingItem.event}</div>
-              </div>
-
-              <div style={{ marginTop: 12, background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: 14 }}>
-                <span style={{ fontSize: "var(--fs-base)", fontWeight: 700, color: "#0c1c38", display: "block", marginBottom: 8 }}>
-                  Snapshot Diff
-                </span>
-                <div style={{ fontFamily: "monospace", fontSize: "var(--fs-sm)", color: "#166534", background: "#f0fdf4", padding: 8, borderRadius: 4 }}>
-                  + Account: Reconciliation Discrepancies<br />
-                  + Type: Expense / Discrepancy Adjustment<br />
-                  + Created: System Setup Initializer
-                </div>
-              </div>
-            </div>
-
-            <div style={{ marginTop: "auto", display: "flex", justifyContent: "flex-end" }}>
-              <button
-                type="button"
-                className="ee-btn-blue"
-                onClick={() => setViewingItem(null)}
-              >
-                Close
-              </button>
-            </div>
-          </aside>
-        </>
+              <Pagination page={list.page} pageSize={list.pageSize} total={list.total} onPage={list.setPage} onPageSize={list.setPageSize} />
+            </>
+          )
+        }
+      </Loadable>
+      {viewing && (
+        <Drawer wide title={`${humanize(viewing.action)}: ${humanize(entityTypeLabel(viewing.entityType))}`} subtitle={`${dateTime(viewing.createdAt)} · ${who(viewing.erpUserId)}`} onClose={() => setViewing(null)}>
+          {href && <p><Link to={href}>{t("Open the record")}</Link></p>}
+          <Changes event={viewing} />
+          {viewing.ipAddress && <p className="muted small">{t("Made from address {ip}", { ip: viewing.ipAddress })}</p>}
+        </Drawer>
       )}
-    </div>
+    </>
   );
 }

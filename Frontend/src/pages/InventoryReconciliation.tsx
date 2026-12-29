@@ -8,14 +8,14 @@ import type { InventoryReconciliation as Recon } from "../lib/types";
 
 export function InventoryReconciliation() {
   const { can } = useSession();
-  const { currency } = useCompany();
+  const { currency, ownsStock } = useCompany();
   const recon = useResource<Recon>("/api/v1/inventory/reconciliation");
 
   return (
     <>
       <PageHeader
         title="Inventory reconciliation"
-        description="Compares stock value with the general ledger, and accounting quantities with what Excel Edge last reported."
+        description={ownsStock ? "Checks that the value of your stock equals the stock account in the books." : "Compares stock value with the general ledger, and accounting quantities with what Excel Edge last reported."}
       />
       <Loadable resource={recon}>
         {(r) => {
@@ -89,6 +89,7 @@ export function InventoryReconciliation() {
                 </section>
               )}
 
+              {!ownsStock && (
               <section className="section">
                 <div className="section-head">
                   <h2 className="section-title">Quantities that differ from Excel Edge</h2>
@@ -127,6 +128,7 @@ export function InventoryReconciliation() {
                   )}
                 </div>
               </section>
+              )}
 
               {(r.negativeStock.length > 0 || r.valueWithoutStock.length > 0) && (
                 <section className="section">
@@ -172,6 +174,7 @@ export function InventoryReconciliation() {
                 </section>
               )}
 
+              {(!ownsStock || r.failedEvents.length > 0) && (
               <section className="section">
                 <div className="section-head">
                   <h2 className="section-title">Movements that couldn't be recorded</h2>
@@ -209,6 +212,7 @@ export function InventoryReconciliation() {
                   )}
                 </div>
               </section>
+              )}
             </>
           );
         }}

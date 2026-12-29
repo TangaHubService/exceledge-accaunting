@@ -1,5 +1,6 @@
 import { type AccountingCapability, capabilitiesForRole } from "@exceledge/accounting-domain-web";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { forgetPractice, leavePractice, practiceHeader } from "./practice";
 import { accountingUrl, erpLinks } from "./config";
 
 const TOKEN_KEY = "erp_jwt";
@@ -9,7 +10,7 @@ const REMEMBER_EMAIL_KEY = "erp_remember_email";
 type TokenClaims = { userId?: number; email?: string; role?: string; name?: string; exp?: number };
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message);
   }
 }
@@ -21,7 +22,7 @@ export class ApiError extends Error {
 const submissions = new Map<string, { key: string; inFlight: number }>();
 const newKey = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-type Envelope<T> = { success: boolean; data?: T; error?: string; message?: string };
+type Envelope<T> = { success: boolean; data?: T; error?: string; message?: string; code?: string };
 
 export type Session = {
   token: string;
@@ -115,6 +116,7 @@ export function rememberEmail(email: string | null) {
 }
 
 export function clearToken() {
+  forgetPractice();
   for (const store of [localStorage, sessionStorage]) {
     store.removeItem(TOKEN_KEY);
     store.removeItem(REFRESH_KEY);
@@ -201,6 +203,7 @@ export function SessionProvider({
           headers: {
             ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
             Authorization: `Bearer ${bearer}`,
+            ...practiceHeader(),
             ...(submission ? { "Idempotency-Key": submission.key } : {}),
             ...(init?.headers ?? {}),
           },
@@ -228,8 +231,9 @@ export function SessionProvider({
         body = null;
       }
       if (res.status === 401) setExpired(true);
+      if (body?.code === "NO_PRACTICE") leavePractice();
       if (!res.ok || !body?.success) {
-        throw new ApiError(friendlyError(res.ok ? 400 : res.status, body?.error ?? body?.message), res.status);
+        throw new ApiError(friendlyError(res.ok ? 400 : res.status, body?.error ?? body?.message), res.status, body?.code);
       }
       return { data: body.data as T, message: body.message };
     },
@@ -263,12 +267,12 @@ export function SessionProvider({
       api: async <T,>(path: string, init?: RequestInit) => (await call<T>(path, init)).data,
       apiWithMessage: call,
       download: async (path, filename) => {
-        let res = await fetch(accountingUrl(path), { headers: { Authorization: `Bearer ${token}` } });
+        let res = await fetch(accountingUrl(path), { headers: { Authorization: `Bearer ${token}`, ...practiceHeader() } });
         if (res.status === 401) {
           const renewed = await refreshAccessToken();
           if (renewed) {
             onTokenRefreshed(renewed);
-            res = await fetch(accountingUrl(path), { headers: { Authorization: `Bearer ${renewed}` } });
+            res = await fetch(accountingUrl(path), { headers: { Authorization: `Bearer ${renewed}`, ...practiceHeader() } });
           }
         }
         if (res.status === 401) setExpired(true);

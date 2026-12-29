@@ -1,5 +1,6 @@
 import { env } from "../../config/env";
 import { prisma } from "../../lib/prisma";
+import { isPracticeId } from "../../lib/practice";
 import { writeAudit } from "../audit/audit.service";
 import { clearAccessCache } from "./access.service";
 import { getRole, roleHolders } from "./roles.service";
@@ -55,6 +56,7 @@ export class ErpError extends Error {
 async function organizationId(companyId: string) {
   const company = await prisma.company.findUniqueOrThrow({ where: { id: companyId }, select: { externalErpOrganizationId: true } });
   if (!company.externalErpOrganizationId) throw new ErpError("This company is not linked to an Excel Edge organization", 400);
+  if (isPracticeId(company.externalErpOrganizationId)) throw new ErpError("Users are managed in your real company, not in the practice company", 400);
   return company.externalErpOrganizationId;
 }
 

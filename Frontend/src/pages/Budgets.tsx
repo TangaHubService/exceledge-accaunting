@@ -1,14 +1,11 @@
-import { CheckCircle2, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { type FormEvent, Fragment, useMemo, useRef, useState } from "react";
-import { BudgetSetupModal } from "../components/budgets/BudgetSetupModal";
-import { SpreadsheetSyncModal } from "../components/budgets/SpreadsheetSyncModal";
 import { useFeedback } from "../components/feedback";
 import { Footer, FormError, MoneyInput, parseAmount, useSubmit } from "../components/forms";
 import { Select } from "../components/Select";
 import { Badge, Drawer, EmptyState, Field, Loadable, PageHeader, type Tone } from "../components/ui";
 import { useCompany } from "../lib/company";
 import { amount, date, humanize } from "../lib/format";
-import { navigate } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 import type { Account } from "../lib/types";
 
@@ -55,202 +52,76 @@ const PNL = new Set(["INCOME", "OTHER_INCOME", "COST_OF_SALES", "EXPENSE", "OTHE
 const STATUS_TONE: Record<Budget["status"], Tone> = { DRAFT: "neutral", SUBMITTED: "warning", APPROVED: "info", ACTIVE: "positive", REVISED: "neutral" };
 const total = (lines: Array<{ amount: string | number }>) => lines.reduce((s, l) => s + Number(l.amount), 0);
 const dims = (l: { costCentre: string | null; project: string | null; branchId?: string | null }) =>
-  [l.costCentre && `Cost centre ${l.costCentre}`, l.project && `Project ${l.project}`, l.branchId && `Branch ${l.branchId}`].filter(Boolean).join(" · ");
+  [l.costCentre && `Class ${l.costCentre}`, l.project && `Project ${l.project}`, l.branchId && `Location ${l.branchId}`].filter(Boolean).join(" · ");
 
 export function Budgets() {
   const { can } = useSession();
   const { currency } = useCompany();
-  const { toast } = useFeedback();
   const budgets = useResource<Budget[]>("/api/v1/books/budgets");
   const years = useResource<Year[]>("/api/v1/books/periods");
   const [editing, setEditing] = useState<Budget | "new" | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
 
-  // Tools Ribbons Modes: "workspace" (Mockup 78) | "list"
-  const [budgetMode, setBudgetMode] = useState<"workspace" | "list">("workspace");
-  const [setupModalOpen, setSetupModalOpen] = useState(false);
-  const [syncModalOpen, setSyncModalOpen] = useState(false);
-
   const yearName = (id: string | null) => years.data?.find((y) => y.id === id)?.name ?? "—";
 
   return (
-    <div className="ee-budget-workspace">
-      {/* Clean full-width budget hero — no inner sub-sidebar */}
-      {budgetMode === "workspace" && (
-        <div className="ee-budget-hero-wrap">
-          {/* Top breadcrumb row */}
-          <div className="ee-budget-breadcrumb">
-            <h1 style={{ margin: 0, fontSize: "var(--fs-3xl)", fontWeight: 800, color: "var(--txn-ink)", textTransform: "none", letterSpacing: "-0.01em" }}>Budgets</h1>
-            {budgets.data && budgets.data.length > 0 && (
-              <button
-                type="button"
-                className="ee-btn-outline"
-                style={{ marginLeft: "auto", height: 32, fontSize: "var(--fs-base)", padding: "0 14px" }}
-                onClick={() => setBudgetMode("list")}
-              >
-                View all budgets ({budgets.data.length})
-              </button>
-            )}
-          </div>
-
-          {/* Hero card — matches mockup exactly */}
-          <div className="ee-budget-hero-card" style={{ background: "#edf5fe", border: "1px solid var(--txn-line)" }}>
-            {/* Left: text + CTAs */}
-            <div className="ee-budget-hero-body">
-              <h1 className="ee-budget-hero-title">
-                Plan your finances and stay ahead
-              </h1>
-              <p className="ee-budget-hero-sub">
-                Having visibility into your finances and prioritising expenses will give you the confidence to run your business smoothly.
-              </p>
-
-              <a
-                href="#learn-more-budgets"
-                className="ee-budget-hero-learn"
-                onClick={(e) => { e.preventDefault(); toast("Learn more about budgeting documentation."); }}
-              >
-                Learn more about budgets
-              </a>
-
-              <ul className="ee-budget-hero-bullets">
-                <li>
-                  <CheckCircle2 size={18} strokeWidth={2} />
-                  <span>Create budgets using financial data from your ERP.</span>
-                </li>
-                <li>
-                  <CheckCircle2 size={18} strokeWidth={2} />
-                  <span>Compare actual performance against budgeted numbers.</span>
-                </li>
-                <li>
-                  <CheckCircle2 size={18} strokeWidth={2} />
-                  <span>Use spreadsheets and sync changes back to your ERP.</span>
-                </li>
-              </ul>
-
-              <div className="ee-budget-hero-actions">
-                <button
-                  type="button"
-                  className="ee-btn-blue"
-                  onClick={() => setSetupModalOpen(true)}
-                >
-                  Create a budget
-                </button>
-                <button
-                  type="button"
-                  className="ee-btn-outline"
-                  onClick={() => setSyncModalOpen(true)}
-                >
-                  Create in Spreadsheet Sync
-                </button>
-              </div>
-
-              <p className="ee-budget-hero-import">
-                Already have a budget in a spreadsheet? Bring it in.{" "}
-                <button
-                  type="button"
-                  className="ee-budget-hero-import-link"
-                  onClick={() => navigate("/import-data")}
-                >
-                  Import budget
-                </button>
-              </p>
-            </div>
-
-            {/* Right: illustration */}
-            <div className="ee-budget-hero-illustration">
-              <div className="ee-budget-hero-img-wrap">
-                <img
-                  src="/illustrations/planning-hero.png"
-                  alt="Financial planning illustration"
-                  onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Existing List View */}
-      {budgetMode === "list" && (
-        <div className="ee-tools-page">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20 }}>
-            <div>
-              <h1 style={{ fontSize: "var(--fs-3xl)", fontWeight: 700, color: "#0c1c38", margin: "0 0 6px" }}>
-                Budgets
-              </h1>
-              <p style={{ color: "#64748b", margin: 0, fontSize: "var(--fs-md)" }}>
-                Compare planned and actual income and spending month by month.
-              </p>
-            </div>
-            <div style={{ display: "flex", gap: 10 }}>
-              <button type="button" className="ee-btn-outline" onClick={() => setBudgetMode("workspace")}>
-                Back to workspace
-              </button>
-              <button type="button" className="ee-btn-blue" onClick={() => setSetupModalOpen(true)}>
-                <Plus size={16} /> New budget
-              </button>
-            </div>
-          </div>
-
-          <Loadable resource={budgets}>
-            {(rows) =>
-              rows.length === 0 ? (
-                <div className="panel">
-                  <EmptyState title="No budgets yet" body="Create a budget to compare planned and actual income and spending month by month." />
-                </div>
-              ) : (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>Budget</th>
-                        <th>Year</th>
-                        <th className="num">Version</th>
-                        <th className="num">Total ({currency})</th>
-                        <th>Status</th>
-                        <th />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rows.map((b) => (
-                        <tr key={b.id}>
-                          <td>
-                            {b.name}
-                            <span className="sub">Created {date(b.createdAt)}</span>
-                          </td>
-                          <td>{yearName(b.financialYearId)}</td>
-                          <td className="num">v{b.version}</td>
-                          <td className="num">{amount(total(b.lines))}</td>
-                          <td>
-                            <Badge tone={STATUS_TONE[b.status]}>{humanize(b.status)}</Badge>
-                          </td>
-                          <td className="num nowrap">
-                            <button type="button" className="btn" onClick={() => setOpenId(b.id)}>
-                              Open
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )
-            }
-          </Loadable>
-        </div>
-      )}
-
-      {/* Mockup 79: Budget Setup Modal */}
-      <BudgetSetupModal
-        open={setupModalOpen}
-        onClose={() => setSetupModalOpen(false)}
-        onNext={() => { setSetupModalOpen(false); setBudgetMode("list"); setEditing("new"); }}
-        onOpenSpreadsheetSync={() => { setSetupModalOpen(false); setSyncModalOpen(true); }}
+    <>
+      <PageHeader
+        title="Budgets"
+        description="Compare planned and actual income and spending month by month."
+        actions={
+          can("budget:manage") && (
+            <button type="button" className="btn btn-primary" onClick={() => setEditing("new")}>
+              <Plus size={16} aria-hidden="true" /> New budget
+            </button>
+          )
+        }
       />
-
-      {/* Mockup 80: Spreadsheet Sync Modal */}
-      <SpreadsheetSyncModal open={syncModalOpen} onClose={() => setSyncModalOpen(false)} />
-
+      <Loadable resource={budgets}>
+        {(rows) =>
+          rows.length === 0 ? (
+            <div className="panel">
+              <EmptyState title="No budgets yet" body="Create a budget to compare planned and actual income and spending month by month." />
+            </div>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Budget</th>
+                    <th>Year</th>
+                    <th className="num">Version</th>
+                    <th className="num">Total ({currency})</th>
+                    <th>Status</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((b) => (
+                    <tr key={b.id}>
+                      <td>
+                        {b.name}
+                        <span className="sub">Created {date(b.createdAt)}</span>
+                      </td>
+                      <td>{yearName(b.financialYearId)}</td>
+                      <td className="num">v{b.version}</td>
+                      <td className="num">{amount(total(b.lines))}</td>
+                      <td>
+                        <Badge tone={STATUS_TONE[b.status]}>{humanize(b.status)}</Badge>
+                      </td>
+                      <td className="num nowrap">
+                        <button type="button" className="btn" onClick={() => setOpenId(b.id)}>
+                          Open
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        }
+      </Loadable>
       {editing && (
         <ClassicBudgetEditor
           budget={editing === "new" ? null : editing}
@@ -269,7 +140,7 @@ export function Budgets() {
           onChanged={() => budgets.reload()}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -600,9 +471,9 @@ function ClassicBudgetEditor({ budget, years, onClose, onSaved }: { budget: Budg
             <thead>
               <tr>
                 <th style={{ minWidth: 240 }}>Account</th>
-                <th style={{ minWidth: 150 }}>Cost centre</th>
+                <th style={{ minWidth: 150 }}>Class</th>
                 <th style={{ minWidth: 150 }}>Project</th>
-                <th style={{ minWidth: 150 }}>Branch</th>
+                <th style={{ minWidth: 150 }}>Location</th>
                 <th className="num" style={{ minWidth: 130 }}>
                   Whole year
                 </th>
@@ -621,7 +492,7 @@ function ClassicBudgetEditor({ budget, years, onClose, onSaved }: { budget: Budg
                     <Select value={r.accountId} onChange={(v) => update(i, { accountId: v })} options={accountOptions} placeholder="Income or expense account" aria-label={`Account for row ${i + 1}`} />
                   </td>
                   <td>
-                    <Select value={r.costCentre ?? ""} onChange={(v) => update(i, { costCentre: v || null })} options={dimensionOptions("COST_CENTRE", r.costCentre)} aria-label={`Cost centre for row ${i + 1}`} />
+                    <Select value={r.costCentre ?? ""} onChange={(v) => update(i, { costCentre: v || null })} options={dimensionOptions("COST_CENTRE", r.costCentre)} aria-label={`Class for row ${i + 1}`} />
                   </td>
                   <td>
                     <Select value={r.project ?? ""} onChange={(v) => update(i, { project: v || null })} options={dimensionOptions("PROJECT", r.project)} aria-label={`Project for row ${i + 1}`} />

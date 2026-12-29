@@ -1,12 +1,9 @@
-import { ChevronDown } from "lucide-react";
-import { useState } from "react";
+import { useCompany } from "../../lib/company";
 import {
-  BANK_OPTIONS,
-  CURRENCY_OPTIONS,
   type EmployeeDraft,
   PAY_FREQUENCY_OPTIONS,
   PAY_METHOD_OPTIONS,
-} from "../../lib/team-dummy";
+} from "../../lib/employees";
 import { Select } from "../Select";
 import { Field } from "../ui";
 
@@ -17,7 +14,7 @@ export function EmployeePayrollStep({
   draft: EmployeeDraft;
   set: <K extends keyof EmployeeDraft>(key: K, value: EmployeeDraft[K]) => void;
 }) {
-  const [allowancesOpen, setAllowancesOpen] = useState(false);
+  const { currency } = useCompany();
 
   return (
     <div className="ee-team-step">
@@ -38,12 +35,15 @@ export function EmployeePayrollStep({
             value={draft.currency}
             onChange={(v) => set("currency", v)}
             searchable={false}
-            options={CURRENCY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+            options={[...new Set([currency, draft.currency, "RWF", "USD", "EUR"])].map((c) => ({ value: c, label: c }))}
             aria-label="Currency"
           />
         </Field>
         <Field label="Basic salary (gross)" className="span-2" hint="Enter the gross salary before deductions.">
           <input className="input" value={draft.basicSalary} onChange={(e) => set("basicSalary", e.target.value)} placeholder="0.00" inputMode="decimal" />
+        </Field>
+        <Field label="Cost per hour" className="span-2" hint="What an hour of this person costs you. Used for labour cost on projects; it is never posted.">
+          <input className="input" value={draft.hourlyCost} onChange={(e) => set("hourlyCost", e.target.value)} placeholder="0.00" inputMode="decimal" />
         </Field>
         <Field label="Effective from" className="span-2">
           <input className="input" type="date" value={draft.effectiveFrom} onChange={(e) => set("effectiveFrom", e.target.value)} />
@@ -62,15 +62,8 @@ export function EmployeePayrollStep({
             aria-label="Payment method"
           />
         </Field>
-        <Field label="Bank name">
-          <Select
-            value={draft.bankName}
-            onChange={(v) => set("bankName", v)}
-            searchable
-            options={BANK_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-            placeholder="Select bank"
-            aria-label="Bank name"
-          />
+        <Field label="Bank or mobile money provider">
+          <input className="input" maxLength={80} value={draft.bankName} onChange={(e) => set("bankName", e.target.value)} />
         </Field>
         <Field label="Account holder name">
           <input className="input" value={draft.accountHolder} onChange={(e) => set("accountHolder", e.target.value)} placeholder="Account holder name" />
@@ -89,21 +82,6 @@ export function EmployeePayrollStep({
           <input className="input" value={draft.rssb} onChange={(e) => set("rssb", e.target.value)} placeholder="RSSB number" />
         </Field>
       </div>
-
-      <button
-        type="button"
-        className={`ee-team-optional ${allowancesOpen ? "open" : ""}`}
-        onClick={() => setAllowancesOpen((v) => !v)}
-        aria-expanded={allowancesOpen}
-      >
-        <span>Allowances and deductions (optional)</span>
-        <ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
-      </button>
-      {allowancesOpen && (
-        <p className="muted small" style={{ marginTop: 8 }}>
-          Allowances and deductions can be configured after the employee is saved.
-        </p>
-      )}
     </div>
   );
 }

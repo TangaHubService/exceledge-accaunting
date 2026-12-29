@@ -2,20 +2,24 @@ import { Plus } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { useFeedback } from "../components/feedback";
 import { Footer, FormError, useSubmit } from "../components/forms";
-import { Select } from "../components/Select";
+import { locationName } from "../components/txn/tags";
 import { Badge, Drawer, EmptyState, Field, Loadable, PageHeader } from "../components/ui";
 import { useCompany } from "../lib/company";
-import { amount, humanize } from "../lib/format";
-import { setQueryParam, useLocation } from "../lib/router";
+import { amount } from "../lib/format";
+import { usePreferences } from "../lib/preferences";
+import { Link, setQueryParam, useLocation } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 
 type Dimension = { id: string; kind: "COST_CENTRE" | "PROJECT"; code: string; name: string; isActive: boolean; createdAt: string };
+type Kind = Dimension["kind"] | "BRANCH";
+type Tag = Pick<Dimension, "id" | "code" | "name" | "isActive">;
+type Location = { id: string; name: string | null; code: string | null; externalErpBranchId: string; isActive: boolean };
 type ReportRow = { key: string; name: string | null; income: number; expenses: number; profit: number; debit: number; credit: number };
 
 const KINDS = [
-  { value: "COST_CENTRE", label: "Cost centres" },
-  { value: "PROJECT", label: "Projects" },
-  { value: "BRANCH", label: "Branches" },
+  { value: "COST_CENTRE", label: "Classes", one: "class", report: "profit-and-loss-by-class" },
+  { value: "PROJECT", label: "Projects", one: "project", report: "profit-and-loss-by-project" },
+  { value: "BRANCH", label: "Locations", one: "location", report: "profit-and-loss-by-location" },
 ];
 
 export function Dimensions() {
@@ -27,33 +31,37 @@ export function Dimensions() {
   const list = useResource<Dimension[]>("/api/v1/books/dimensions");
   const report = useResource<ReportRow[]>(`/api/v1/books/dimensions/report?kind=${kind}`);
   const [creating, setCreating] = useState(false);
-  const [renaming, setRenaming] = useState<Dimension | null>(null);
-  const manage = can("budget:manage");
+  const [renaming, setRenaming] = useState<Tag | null>(null);
+  const manage = can(kind === "BRANCH" ? "setup:prepare" : "budget:manage");
+  const { one, report: reportSlug } = KINDS.find((k) => k.value === kind)!;
+  const locations = useResource<Location[]>(can("setup:view") ? "/api/v1/setup/branches" : null);
+  const source: { data?: unknown; error?: string; loading: boolean; reload: () => void } = kind === "BRANCH" ? locations : list;
+  const prefs = usePreferences("adv-categories", { classes: false, locations: false });
+  const off = prefs.loaded && ((kind === "COST_CENTRE" && prefs.values.classes !== true) || (kind === "BRANCH" && prefs.values.locations !== true));
 
-  async function toggle(d: Dimension) {
+  async function toggle(d: Tag) {
     try {
-      await api(`/api/v1/books/dimensions/${d.id}`, { method: "PATCH", body: JSON.stringify({ isActive: !d.isActive }) });
+      await api(kind === "BRANCH" ? `/api/v1/setup/branches/${d.id}` : `/api/v1/books/dimensions/${d.id}`, { method: "PATCH", body: JSON.stringify({ isActive: !d.isActive }) });
       toast(`${d.name} ${d.isActive ? "deactivated" : "reactivated"}`);
-      list.reload();
+      source.reload();
     } catch (e) {
       toast((e as Error).message, { error: true });
     }
   }
 
-  const rows = (list.data ?? []).filter((d) => d.kind === kind);
+  const rows: Tag[] = kind === "BRANCH" ? (locations.data ?? []).map((l) => ({ id: l.id, code: l.code ?? "—", name: locationName(l), isActive: l.isActive })) : (list.data ?? []).filter((d) => d.kind === kind);
   const totals = (report.data ?? []).reduce((t, r) => ({ income: t.income + r.income, expenses: t.expenses + r.expenses, profit: t.profit + r.profit }), { income: 0, expenses: 0, profit: 0 });
 
   return (
     <>
       <PageHeader
-        title="Cost centres and projects"
-        description="Tag journals with a cost centre or project to see profit by area of the business."
+        title="Classes, locations and projects"
+        description="Choose a class or project on a line, and a location on a whole transaction, to see profit for each part of the business."
         actions={
-          manage &&
-          kind !== "BRANCH" && (
+          manage && (
             <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
               <Plus size={16} aria-hidden="true" />
-              {kind === "PROJECT" ? "New project" : "New cost centre"}
+              New {one}
             </button>
           )
         }
@@ -67,16 +75,19 @@ export function Dimensions() {
         ))}
       </div>
 
-      {kind !== "BRANCH" && (
-        <>
+      {off ? (
+        <p className="notice-inline">
+          {kind === "BRANCH" ? "Locations" : "Classes"} are turned off, so forms don't ask for one. <Link to="/settings/advanced">Turn them on in Advanced settings</Link>
+        </p>
+      ) : null}
           <h2 className="section-title" style={{ marginBottom: 8 }}>
-            {kind === "PROJECT" ? "Projects" : "Cost centres"}
+            {KINDS.find((k) => k.value === kind)!.label}
           </h2>
-          <Loadable resource={list}>
+          <Loadable resource={source}>
             {() =>
               rows.length === 0 ? (
                 <div className="panel" style={{ marginBottom: 20 }}>
-                  <EmptyState title={kind === "PROJECT" ? "No projects yet" : "No cost centres yet"} body="Create one, then choose it on journal lines to report by it." />
+                  <EmptyState title={`No ${KINDS.find((k) => k.value === kind)!.label.toLowerCase()} yet`} body={`Create one, then choose it on your sales, bills and expenses to report by it.`} />
                 </div>
               ) : (
                 <div className="table-wrap" style={{ marginBottom: 20 }}>
@@ -117,12 +128,11 @@ export function Dimensions() {
               )
             }
           </Loadable>
-        </>
-      )}
 
       <h2 className="section-title" style={{ marginBottom: 8 }}>
-        Profit by {kind === "PROJECT" ? "project" : kind === "BRANCH" ? "branch" : "cost centre"}
+        Profit by {one}
       </h2>
+      <p style={{ margin: "0 0 8px" }}><Link to={`/reports/view/${reportSlug}`}>Open profit and loss by {one}</Link></p>
       <Loadable resource={report}>
         {(data) =>
           data.length === 0 ? (
@@ -134,7 +144,7 @@ export function Dimensions() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>{humanize(kind)}</th>
+                    <th>{one[0].toUpperCase() + one.slice(1)}</th>
                     <th className="num">Income ({currency})</th>
                     <th className="num">Expenses ({currency})</th>
                     <th className="num">Profit ({currency})</th>
@@ -146,8 +156,8 @@ export function Dimensions() {
                   {data.map((r) => (
                     <tr key={r.key}>
                       <td>
-                        {r.name ?? r.key}
-                        {r.name && r.name !== r.key && <span className="sub mono">{r.key}</span>}
+                        {r.key === "Unassigned" ? "Not specified" : (r.name ?? r.key)}
+                        {kind !== "BRANCH" && r.name && r.name !== r.key && <span className="sub mono">{r.key}</span>}
                       </td>
                       <td className="num">{amount(r.income)}</td>
                       <td className="num">{amount(r.expenses)}</td>
@@ -175,21 +185,22 @@ export function Dimensions() {
 
       {creating && (
         <DimensionForm
-          kind={kind as Dimension["kind"]}
+          kind={kind as Kind}
           onClose={() => setCreating(false)}
           onSaved={() => {
             setCreating(false);
-            list.reload();
+            source.reload();
           }}
         />
       )}
       {renaming && (
         <RenameForm
           dimension={renaming}
+          kind={kind as Kind}
           onClose={() => setRenaming(null)}
           onSaved={() => {
             setRenaming(null);
-            list.reload();
+            source.reload();
             report.reload();
           }}
         />
@@ -198,50 +209,49 @@ export function Dimensions() {
   );
 }
 
-function DimensionForm({ kind: initialKind, onClose, onSaved }: { kind: Dimension["kind"]; onClose: () => void; onSaved: () => void }) {
+function DimensionForm({ kind, onClose, onSaved }: { kind: Kind; onClose: () => void; onSaved: () => void }) {
   const { api } = useSession();
-  const [kind, setKind] = useState<string>(initialKind);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const { busy, error, run } = useSubmit(onSaved);
+  const one = KINDS.find((k) => k.value === kind)!.one;
   function submit(e: FormEvent) {
     e.preventDefault();
     void run(async () => {
-      await api("/api/v1/books/dimensions", { method: "POST", body: JSON.stringify({ kind, code: code.trim(), name: name.trim() }) });
+      if (kind === "BRANCH") await api("/api/v1/setup/branches", { method: "POST", body: JSON.stringify({ name: name.trim(), code: code.trim() || null }) });
+      else await api("/api/v1/books/dimensions", { method: "POST", body: JSON.stringify({ kind, code: code.trim(), name: name.trim() }) });
       return `${name.trim()} created`;
     });
   }
   return (
-    <Drawer title={kind === "PROJECT" ? "New project" : "New cost centre"} onClose={onClose} footer={<Footer onCancel={onClose} busy={busy} label="Create" formId="dimension-form" />}>
+    <Drawer title={`New ${one}`} onClose={onClose} footer={<Footer onCancel={onClose} busy={busy} label="Create" formId="dimension-form" />}>
       <FormError message={error} />
       <form id="dimension-form" onSubmit={submit} className="form-grid">
-        <Field label="Type" required className="span-2">
-          <Select value={kind} onChange={setKind} options={[{ value: "COST_CENTRE", label: "Cost centre" }, { value: "PROJECT", label: "Project" }]} />
-        </Field>
-        <Field label="Code" required hint="Used on journal lines and in imports.">
-          <input className="input" required value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="SALES" />
-        </Field>
         <Field label="Name" required>
-          <input className="input" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Sales department" />
+          <input className="input" required maxLength={120} value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "BRANCH" ? "Kigali shop" : kind === "PROJECT" ? "Office fit-out" : "Retail"} />
         </Field>
+        <Field label="Code" required={kind !== "BRANCH"} hint={kind === "BRANCH" ? "Optional short code." : "A short code used in imports and exports."}>
+          <input className="input" required={kind !== "BRANCH"} maxLength={30} value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder={kind === "BRANCH" ? "KGL" : "RETAIL"} />
+        </Field>
+        {kind === "BRANCH" ? <p className="muted span-2">Branches in Excel Edge come in by themselves: sync them under Settings, Company, Branches.</p> : null}
       </form>
     </Drawer>
   );
 }
 
-function RenameForm({ dimension, onClose, onSaved }: { dimension: Dimension; onClose: () => void; onSaved: () => void }) {
+function RenameForm({ dimension, kind, onClose, onSaved }: { dimension: Tag; kind: Kind; onClose: () => void; onSaved: () => void }) {
   const { api } = useSession();
   const [name, setName] = useState(dimension.name);
   const { busy, error, run } = useSubmit(onSaved);
   function submit(e: FormEvent) {
     e.preventDefault();
     void run(async () => {
-      await api(`/api/v1/books/dimensions/${dimension.id}`, { method: "PATCH", body: JSON.stringify({ name: name.trim() }) });
+      await api(kind === "BRANCH" ? `/api/v1/setup/branches/${dimension.id}` : `/api/v1/books/dimensions/${dimension.id}`, { method: "PATCH", body: JSON.stringify({ name: name.trim() }) });
       return "Renamed";
     });
   }
   return (
-    <Drawer title={`Rename ${dimension.code}`} onClose={onClose} footer={<Footer onCancel={onClose} busy={busy} label="Save" formId="rename-dimension-form" />}>
+    <Drawer title={`Rename ${dimension.name}`} onClose={onClose} footer={<Footer onCancel={onClose} busy={busy} label="Save" formId="rename-dimension-form" />}>
       <FormError message={error} />
       <form id="rename-dimension-form" onSubmit={submit}>
         <Field label="Name" required>

@@ -3,11 +3,13 @@ import { isIP } from "node:net";
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { prisma } from "../../lib/prisma";
+import { isPracticeId } from "../../lib/practice";
+import { DOCUMENT_EVENTS, type DocumentEvent } from "./records";
 import { writeAudit } from "../audit/audit.service";
 
 type Actor = { erpUserId?: number; erpRole?: string };
 
-export const WEBHOOK_EVENTS = ["posting.failed", "period.closed", "period.reopened"] as const;
+export const WEBHOOK_EVENTS = [...(Object.keys(DOCUMENT_EVENTS) as DocumentEvent[]), "posting.failed", "period.closed", "period.reopened"] as const;
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
 
 export const MAX_DELIVERY_ATTEMPTS = 6;
@@ -102,7 +104,7 @@ export async function emitWebhook(companyId: string, event: WebhookEvent, data: 
     const endpoints = await prisma.webhookEndpoint.findMany({ where: { companyId, isActive: true, events: { has: event } }, select: { id: true } });
     if (!endpoints.length) return 0;
     const company = await prisma.company.findUnique({ where: { id: companyId }, select: { externalErpOrganizationId: true } });
-    const payload = { event, occurredAt: now.toISOString(), organizationId: company?.externalErpOrganizationId ?? null, data };
+    const payload = { event, occurredAt: now.toISOString(), organizationId: isPracticeId(company?.externalErpOrganizationId) ? null : (company?.externalErpOrganizationId ?? null), practice: isPracticeId(company?.externalErpOrganizationId), data };
     await prisma.webhookDelivery.createMany({
       data: endpoints.map((e) => ({ companyId, endpointId: e.id, event, payload: payload as Prisma.InputJsonValue })),
     });

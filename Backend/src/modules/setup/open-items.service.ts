@@ -15,9 +15,13 @@ async function importOne(companyId: string, side: "customers" | "suppliers", row
   const name = row.name;
   if (!name) throw new Error("Name is required");
   if (!row.number) throw new Error("The document number is required");
-  const date = new Date(`${day.parse(row.date)}T00:00:00Z`);
-  const dueDate = row.dueDate ? new Date(`${day.parse(row.dueDate)}T00:00:00Z`) : date;
-  if (Number.isNaN(date.getTime()) || Number.isNaN(dueDate.getTime())) throw new Error("That date doesn't exist");
+  const issued = new Date(`${day.parse(row.date)}T00:00:00Z`);
+  const dueDate = row.dueDate ? new Date(`${day.parse(row.dueDate)}T00:00:00Z`) : issued;
+  if (Number.isNaN(issued.getTime()) || Number.isNaN(dueDate.getTime())) throw new Error("That date doesn't exist");
+  // Older than these books: it opens them, on their first day. The due date stays, so it still ages correctly.
+  const first = await prisma.financialYear.findFirst({ where: { companyId }, orderBy: { startDate: "asc" }, select: { startDate: true } });
+  const older = Boolean(first && issued < first.startDate);
+  const date = older ? first!.startDate : issued;
   const amount = roundMoney(row.amount ?? 0);
   if (!amount) throw new Error("The open balance is required");
   const party =
@@ -52,20 +56,20 @@ async function importOne(companyId: string, side: "customers" | "suppliers", row
     { journalDate: date, journalType: "AUTOMATIC", description: `Opening ${row.number} ${name}`, referenceNumber: row.number, currencyCode: fx.currency, exchangeRate: fx.rate, sourceModule: side === "customers" ? "AR" : "AP", sourceDocumentType: type, sourceDocumentId: p.id, sourceDocumentNumber: row.number, status: "APPROVED", lines: [line(control, debitControl), line(contra, !debitControl)] },
     actor,
   );
-  const description = row.memo || `Opening ${row.number}`;
+  const description = `${row.memo || `Opening ${row.number}`}${older ? ` (dated ${row.date})` : ""}`;
   let docId: string;
   if (side === "customers") {
     docId =
       amount > 0
-        ? (await prisma.arInvoice.create({ data: { companyId, customerId: p.id, invoiceNumber: await nextNumber(companyId, "AR_INVOICE", "INV"), invoiceDate: date, dueDate, currency: fx.currency, exchangeRate: fx.rate, net: size, gross: size, description, journalId: journal.id, sourceModule: "AR", sourceDocumentType: type, sourceDocumentId: p.id, sourceDocumentNumber: row.number, createdByErpUserId: actor.erpUserId } })).id
-        : (await prisma.arCreditNote.create({ data: { companyId, customerId: p.id, creditNoteNumber: await nextNumber(companyId, "AR_CREDIT_NOTE", "CN"), noteDate: date, reason: description, currency: fx.currency, exchangeRate: fx.rate, net: size, gross: size, unapplied: size, journalId: journal.id, sourceDocumentType: "OpenItemImport", sourceDocumentId: row.number, createdByErpUserId: actor.erpUserId } })).id;
+        ? (await prisma.arInvoice.create({ data: { companyId, customerId: p.id, invoiceNumber: await nextNumber(companyId, "AR_INVOICE", "INV", { date }), invoiceDate: date, dueDate, currency: fx.currency, exchangeRate: fx.rate, net: size, gross: size, description, journalId: journal.id, sourceModule: "AR", sourceDocumentType: type, sourceDocumentId: p.id, sourceDocumentNumber: row.number, createdByErpUserId: actor.erpUserId } })).id
+        : (await prisma.arCreditNote.create({ data: { companyId, customerId: p.id, creditNoteNumber: await nextNumber(companyId, "AR_CREDIT_NOTE", "CN", { date }), noteDate: date, reason: description, currency: fx.currency, exchangeRate: fx.rate, net: size, gross: size, unapplied: size, journalId: journal.id, sourceDocumentType: "OpenItemImport", sourceDocumentId: row.number, createdByErpUserId: actor.erpUserId } })).id;
     const c = await prisma.customer.update({ where: { id: p.id }, data: { balance: { increment: amount } } });
     await prisma.arLedgerEntry.create({ data: { companyId, customerId: p.id, entryDate: date, docType: "OPENING", docId, docNumber: row.number, description, debit: amount > 0 ? size : 0, credit: amount > 0 ? 0 : size, runningBalance: c.balance } });
   } else {
     docId =
       amount > 0
-        ? (await prisma.apBill.create({ data: { companyId, supplierId: p.id, billNumber: await nextNumber(companyId, "AP_BILL", "BILL"), supplierInvoiceNumber: row.number, billDate: date, dueDate, currency: fx.currency, exchangeRate: fx.rate, net: size, gross: size, description, journalId: journal.id, sourceModule: "AP", sourceDocumentType: type, sourceDocumentId: p.id, sourceDocumentNumber: row.number, createdByErpUserId: actor.erpUserId } })).id
-        : (await prisma.apCreditNote.create({ data: { companyId, supplierId: p.id, creditNoteNumber: await nextNumber(companyId, "AP_CREDIT_NOTE", "SCN"), supplierReference: row.number, noteDate: date, reason: description, currency: fx.currency, exchangeRate: fx.rate, net: size, gross: size, unapplied: size, journalId: journal.id, createdByErpUserId: actor.erpUserId } })).id;
+        ? (await prisma.apBill.create({ data: { companyId, supplierId: p.id, billNumber: await nextNumber(companyId, "AP_BILL", "BILL", { date }), supplierInvoiceNumber: row.number, billDate: date, dueDate, currency: fx.currency, exchangeRate: fx.rate, net: size, gross: size, description, journalId: journal.id, sourceModule: "AP", sourceDocumentType: type, sourceDocumentId: p.id, sourceDocumentNumber: row.number, createdByErpUserId: actor.erpUserId } })).id
+        : (await prisma.apCreditNote.create({ data: { companyId, supplierId: p.id, creditNoteNumber: await nextNumber(companyId, "AP_CREDIT_NOTE", "SCN", { date }), supplierReference: row.number, noteDate: date, reason: description, currency: fx.currency, exchangeRate: fx.rate, net: size, gross: size, unapplied: size, journalId: journal.id, createdByErpUserId: actor.erpUserId } })).id;
     const s = await prisma.supplier.update({ where: { id: p.id }, data: { balance: { increment: amount } } });
     await prisma.apLedgerEntry.create({ data: { companyId, supplierId: p.id, entryDate: date, docType: "OPENING", docId, docNumber: row.number, description, debit: amount > 0 ? 0 : size, credit: amount > 0 ? size : 0, runningBalance: s.balance } });
   }

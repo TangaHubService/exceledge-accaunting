@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Clock, Settings, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { navigate } from "../../lib/router";
 import { useSession } from "../../lib/session";
@@ -20,6 +20,8 @@ import {
 } from "../../lib/time";
 import { rwf, useCustomers } from "../../lib/txn";
 import { useFeedback } from "../feedback";
+import { PageHeader } from "../ui";
+import { isoDay } from "../../lib/format";
 
 type Row = {
   id: string;
@@ -34,7 +36,7 @@ type Row = {
 };
 
 const emptyRow = (): Row => ({ id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, customer: "", project: "", service: "", billable: false, rate: "", notes: "", hours: Array(7).fill("") });
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => isoDay();
 
 export function WeeklyTimesheet() {
   const { toast } = useFeedback();
@@ -127,26 +129,19 @@ export function WeeklyTimesheet() {
 
   return (
     <div className="ee-time-page ee-weekly-page">
-      <header className="ee-time-top">
-        <div className="ee-time-brand">
-          <img src="/logo.jpeg" alt="" width={28} height={28} />
-          <span>Excel Edge ERP</span>
-          <span className="ee-time-sep" />
-          <span className="ee-time-title-icon" aria-hidden="true">
-            <Clock size={18} strokeWidth={1.5} />
-          </span>
-          <strong>Weekly timesheet</strong>
-        </div>
-        <div className="ee-time-top-actions">
-          <button type="button" className="ee-icon-btn" aria-label="Time settings" title="Time settings" onClick={() => navigate("/settings/time")}>
-            <Settings size={18} strokeWidth={1.5} />
-          </button>
-          <span className="ee-time-sep" />
-          <button type="button" className="ee-icon-btn" aria-label="Close" onClick={close}>
-            <X size={20} strokeWidth={1.5} />
-          </button>
-        </div>
-      </header>
+      <PageHeader
+        title="Weekly timesheet"
+        actions={
+          <>
+            <button type="button" className="btn btn-quiet" onClick={() => navigate("/settings/time")}>
+              Time settings
+            </button>
+            <button type="button" className="btn" onClick={close}>
+              Close
+            </button>
+          </>
+        }
+      />
 
       <div className="ee-weekly-body">
         <div className="ee-weekly-controls">

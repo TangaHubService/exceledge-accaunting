@@ -29,25 +29,15 @@ export function SalesSettings() {
           { key: "sku", label: "Show SKU column", kind: "toggle", value: false },
           { key: "priceRules", label: "Turn on price rules", kind: "toggle", value: false, hint: "Set the rules in the Price rules card once this is on" },
           { key: "quantity", label: "Track quantity and price/rate", kind: "toggle", value: true, hint: "Off: sales form lines show only an amount" },
-          { key: "onHand", label: "Show inventory quantity on hand", kind: "toggle", value: true, hint: "Shows the ERP's latest stock count for stock items on sales forms. Stock itself is kept in the ERP." },
-          { key: "valuation", label: "Inventory valuation method", kind: "link", value: "Open company setup", to: "/setup" },
-          { key: "receiving", label: "Inventory receiving method", kind: "select", value: "Bills and expenses", options: ["Bills and expenses", "Item receipts"], soon: true, hint: "Stock is received in the ERP, which owns stock" },
+          { key: "onHand", label: "Show inventory quantity on hand", kind: "toggle", value: true, hint: "Shows how many of each stock item you have on sales forms" },
+          { key: "valuation", label: "Stock settings", kind: "link", value: "Open stock setup", to: "/setup", hint: "Where stock is kept, how it is valued, and selling below zero" },
           { key: "revenueRecognition", label: "Revenue recognition", kind: "toggle", value: false, hint: "Spread a line's revenue over months. It waits in Deferred income, which is created if your chart has none." },
         ]} />
         {showRules ? <PriceRules /> : null}
         <SettingsSection id="sales-payments" title="Invoice payments" description="Manage how your customers can pay and what appears on your invoices." rows={[
           { key: "instructions", label: "Payment instructions", kind: "longtext", value: "", empty: "No custom payment instructions added" },
-        ]}>
-          <div className="ee-settings-row">
-            <div>
-              <div className="ee-settings-row-label">Accept online payments</div>
-              <div className="ee-settings-hint">Needs a payment provider, which isn't connected yet.</div>
-            </div>
-            <button type="button" className="btn ee-btn-outline-blue btn-sm" disabled>
-              Activate
-            </button>
-          </div>
-        </SettingsSection>
+          { key: "online", label: "Accept online payments", kind: "link", value: "Manage", to: "/settings/online-payments", hint: "A pay link on RWF invoices, for MTN and Airtel mobile money" },
+        ]} />
         <SettingsSection id="sales-progress" title="Progress invoicing" description="Manage options for creating and tracking progress invoices." rows={[
           { key: "partial", label: "Create multiple partial invoices from a single estimate", kind: "toggle", value: false, hint: "Bill a percentage of each estimate line from the estimate's Progress invoice action" },
           { key: "completed", label: "Show completely billed products and services on progress invoices", kind: "toggle", value: false, hint: "Off: the progress table on the invoice leaves out lines already billed in full" },

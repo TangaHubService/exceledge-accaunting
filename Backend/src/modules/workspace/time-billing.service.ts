@@ -156,12 +156,12 @@ export async function customerProfitability(companyId: string, range: Range) {
   ]);
   const ids = [...new Set([...invoices.map((i) => i.customerId), ...notes.map((n) => n.customerId), ...costs.map((c) => c.customerId!)])];
   const names = new Map((await prisma.customer.findMany({ where: { companyId, id: { in: ids } }, select: { id: true, name: true } })).map((c) => [c.id, c.name]));
-  const out = new Map<string, { customer: string; income: number; costs: number }>();
-  const at = (id: string) => out.get(id) ?? out.set(id, { customer: names.get(id) ?? "", income: 0, costs: 0 }).get(id)!;
+  const out = new Map<string, { id: string; customer: string; income: number; costs: number }>();
+  const at = (id: string) => out.get(id) ?? out.set(id, { id, customer: names.get(id) ?? "", income: 0, costs: 0 }).get(id)!;
   for (const i of invoices) at(i.customerId).income += (money(i.net) - money(i.discount)) * Number(i.exchangeRate);
   for (const n of notes) at(n.customerId).income -= money(n.net) * Number(n.exchangeRate);
   for (const c of costs) at(c.customerId!).costs += money(c.net) * Number(c.bill.exchangeRate);
   return [...out.values()]
-    .map((r) => ({ customer: r.customer, income: round(r.income), costs: round(r.costs), profit: round(r.income - r.costs), margin: r.income ? round(((r.income - r.costs) / r.income) * 100) : "" }))
+    .map((r) => ({ ...(r.id ? { open: `/customers/${r.id}` } : {}), customer: r.customer, income: round(r.income), costs: round(r.costs), profit: round(r.income - r.costs), margin: r.income ? round(((r.income - r.costs) / r.income) * 100) : "" }))
     .sort((a, b) => a.customer.localeCompare(b.customer));
 }

@@ -15,6 +15,8 @@ import {
 import { type FormEvent, useState } from "react";
 import { erpLinks } from "./lib/config";
 import { readRememberedEmail, rememberEmail } from "./lib/session";
+import { hasOrganization } from "./lib/erp-account";
+import { Link } from "./lib/router";
 import { signInSchema, useYupForm } from "./lib/validation";
 
 type LoginResponse = {
@@ -24,6 +26,7 @@ type LoginResponse = {
   user?: { name?: string; requirePasswordChange?: boolean };
   message?: string;
   error?: string;
+  code?: string;
 };
 
 const SW = 1.5;
@@ -31,9 +34,12 @@ const SW = 1.5;
 export function SignIn({
   onSignedIn,
   notice,
+  onUnfinished,
 }: {
   onSignedIn: (token: string, remember: boolean, refreshToken?: string) => void;
   notice?: string;
+  /** An account whose email isn't confirmed yet, or that has no business: sign-up carries on from there. */
+  onUnfinished: (at: { step: "code"; email: string; password: string } | { step: "business"; email: string; password: string }) => void;
 }) {
   const [values, setValues] = useState({
     email: readRememberedEmail() || "",
@@ -65,6 +71,7 @@ export function SignIn({
         body: JSON.stringify({ email: values.email.trim(), password: values.password }),
       });
       const body = (await res.json().catch(() => ({}))) as LoginResponse;
+      if (body.code === "EMAIL_NOT_VERIFIED") return onUnfinished({ step: "code", email: values.email.trim(), password: values.password });
       if (!res.ok) {
         setError(res.status >= 500 ? "Excel Edge couldn't sign you in right now. Please try again shortly." : body.message || body.error || "The email or password is incorrect.");
         return;
@@ -78,6 +85,7 @@ export function SignIn({
         setError("Excel Edge did not return a session. Please try again.");
         return;
       }
+      if (!hasOrganization(token)) return onUnfinished({ step: "business", email: values.email.trim(), password: values.password });
       rememberEmail(values.remember ? values.email.trim() : null);
       onSignedIn(token, values.remember, body.refreshToken);
     } catch {
@@ -139,7 +147,7 @@ export function SignIn({
           <span>Hospitality</span>
         </div>
 
-        <p className="ee-signin-hero-copy-foot">© 2026 Excel Edge CPA</p>
+        <p className="ee-signin-hero-copy-foot">© {new Date().getFullYear()} Excel Edge CPA</p>
       </aside>
 
       <main className="ee-signin-panel">
@@ -257,10 +265,10 @@ export function SignIn({
 
           <div className="ee-signin-new">
             <p>New to Excel Edge?</p>
-            <a className="ee-signin-create" href={erpLinks.home}>
+            <Link className="ee-signin-create" to="/sign-up">
               <UserPlus size={16} strokeWidth={SW} />
               Create account
-            </a>
+            </Link>
           </div>
         </div>
 

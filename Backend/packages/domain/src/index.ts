@@ -1781,6 +1781,8 @@ export interface AllocationLine {
   accountId: string;
   amount: number;
   description?: string;
+  costCentre?: string;
+  project?: string;
 }
 
 /** Name used for a movement between two financial accounts; the journal is the same for every type. */
@@ -1809,13 +1811,15 @@ function assertAllocations(allocations: AllocationLine[]): number {
   return roundMoney(total);
 }
 
+const allocationTags = (a: AllocationLine) => ({ ...(a.costCentre ? { costCentre: a.costCentre } : {}), ...(a.project ? { project: a.project } : {}) });
+
 /** Money received: Dr the financial account, Cr each line's account. */
 export function buildMoneyReceivedLines(bankAccountId: string, allocations: AllocationLine[], description = "Money received"): JournalLineDraft[] {
   const total = assertAllocations(allocations);
   if (allocations.some((a) => a.accountId === bankAccountId)) throw new Error("A line can't use the account the money is going into");
   const lines: JournalLineDraft[] = [
     { accountId: bankAccountId, description, debit: total, credit: 0 },
-    ...allocations.map((a) => ({ accountId: a.accountId, description: a.description || description, debit: 0, credit: roundMoney(a.amount) })),
+    ...allocations.map((a) => ({ accountId: a.accountId, ...allocationTags(a), description: a.description || description, debit: 0, credit: roundMoney(a.amount) })),
   ];
   assertJournalBalanced(lines);
   return lines;
@@ -1826,7 +1830,7 @@ export function buildMoneyPaidLines(bankAccountId: string, allocations: Allocati
   const total = assertAllocations(allocations);
   if (allocations.some((a) => a.accountId === bankAccountId)) throw new Error("A line can't use the account the money is paid from");
   const lines: JournalLineDraft[] = [
-    ...allocations.map((a) => ({ accountId: a.accountId, description: a.description || description, debit: roundMoney(a.amount), credit: 0 })),
+    ...allocations.map((a) => ({ accountId: a.accountId, ...allocationTags(a), description: a.description || description, debit: roundMoney(a.amount), credit: 0 })),
     { accountId: bankAccountId, description, debit: 0, credit: total },
   ];
   assertJournalBalanced(lines);

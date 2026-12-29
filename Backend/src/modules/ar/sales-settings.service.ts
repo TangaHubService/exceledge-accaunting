@@ -2,10 +2,8 @@
  * What the Sales settings screen switches on: price rules, invoice links, feedback surveys, the daily digest and
  * progress invoicing. Each one does nothing until the company turns it on.
  */
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { roundMoney } from "@exceledge/accounting-domain";
 import { z } from "zod";
-import { env } from "../../config/env";
 import { salesPrefs } from "../../lib/company-settings";
 
 export { salesPrefs };
@@ -16,6 +14,9 @@ import { inTransaction, lockForTransaction, prisma } from "../../lib/prisma";
 import { writeAudit } from "../audit/audit.service";
 import * as print from "../print/print.service";
 import { createInvoice } from "./ar.service";
+import { invoiceFromToken, invoiceLink, invoiceLinkToken } from "./invoice-link";
+
+export { invoiceFromToken, invoiceLink, invoiceLinkToken };
 
 type Actor = { erpUserId?: number; erpRole?: string; allowCreditOverride?: boolean; meta?: { ipAddress?: string; userAgent?: string } };
 const SYSTEM: Actor = { erpUserId: 0, erpRole: "SYSTEM" };
@@ -84,32 +85,14 @@ export async function priceFor(companyId: string, input: { itemId: string; custo
 
 /* ── Invoice links ───────────────────────────────────────────────────────── */
 
-const sign = (invoiceId: string) => createHmac("sha256", env.jwtSecret).update(`invoice-link:${invoiceId}`).digest("base64url").slice(0, 32);
-
-/** A link the customer can open without signing in; it only ever shows that one invoice. */
-export function invoiceLinkToken(invoiceId: string) {
-  return `${Buffer.from(invoiceId).toString("base64url")}.${sign(invoiceId)}`;
-}
-
-export function invoiceLink(invoiceId: string) {
-  return `${env.webAppUrl}/api/v1/public/invoices/${invoiceLinkToken(invoiceId)}.pdf`;
-}
-
-/** The invoice a link token names, or null when the token was altered. */
-export function invoiceFromToken(token: string) {
-  const [id64, mac] = token.split(".");
-  if (!id64 || !mac) return null;
-  const invoiceId = Buffer.from(id64, "base64url").toString();
-  const want = Buffer.from(sign(invoiceId));
-  const got = Buffer.from(mac);
-  return want.length === got.length && timingSafeEqual(want, got) ? invoiceId : null;
-}
-
 export async function publicInvoicePdf(token: string) {
   const invoiceId = invoiceFromToken(token);
   const invoice = invoiceId ? await prisma.arInvoice.findFirst({ where: { id: invoiceId }, select: { id: true, companyId: true, status: true } }) : null;
   if (!invoice || invoice.status !== "POSTED") throw new HttpError(404, "This invoice link isn't valid any more");
-  return print.invoicePdf(invoice.companyId, invoice.id);
+  const pdf = await print.invoicePdf(invoice.companyId, invoice.id);
+  // Raw, so opening the link doesn't look like an edit of the invoice (updatedAt guards edits and dates surveys).
+  await prisma.$executeRaw`UPDATE "ar_invoices" SET "firstViewedAt" = COALESCE("firstViewedAt", now()), "lastViewedAt" = now(), "viewCount" = "viewCount" + 1 WHERE id = ${invoice.id}`;
+  return pdf;
 }
 
 /* ── Feedback survey ─────────────────────────────────────────────────────── */
@@ -151,7 +134,7 @@ export async function runFeedbackSurveys(companyId: string, now = new Date()) {
       continue;
     }
     try {
-      await sendMail({
+      await sendMail({ companyId,
         to: invoice.customer.email,
         replyTo: profile?.businessEmail ?? undefined,
         fromName: header.name,
@@ -196,7 +179,7 @@ export async function dailyDigest(companyId: string, now = new Date()) {
   const header = await print.companyHeader(companyId);
   const day = yesterday.toISOString().slice(0, 10);
   await prisma.workspaceRecord.create({ data: { ...record, data: { sentTo: profile.businessEmail } } });
-  await sendMail({
+  await sendMail({ companyId,
     to: profile.businessEmail,
     fromName: header.name,
     subject: `Sales summary for ${day}`,
@@ -248,6 +231,7 @@ export async function progressInvoice(companyId: string, estimateId: string, inp
     if (doc.kind !== "ESTIMATE" && doc.kind !== "PROPOSAL") throw new Error("Only estimates and proposals can be progress invoiced");
     if (doc.status !== "PENDING" && doc.status !== "ACCEPTED") throw new HttpError(409, `This estimate is ${doc.status.toLowerCase()} and can't be invoiced`);
     if (!doc.customerId) throw new Error("Add this lead as a customer before invoicing");
+    const projectCode = doc.projectId ? (await prisma.project.findFirst({ where: { id: doc.projectId, companyId }, select: { code: true } }))?.code : null;
     const seen = new Set<string>();
     const lines = input.lines.map((p) => {
       const l = doc.lines.find((x) => x.id === p.lineId);
@@ -267,13 +251,15 @@ export async function progressInvoice(companyId: string, estimateId: string, inp
         taxCode: l.taxCode,
         accountId: l.accountId,
         itemId: l.itemId,
+        costCentre: l.costCentre,
+        project: l.project ?? projectCode,
         estimateLineId: l.id,
         estimateQuantity: qty,
       };
     });
     const invoice = await createInvoice(
       companyId,
-      { customerId: doc.customerId, invoiceDate: input.date ?? new Date().toISOString().slice(0, 10), dueDate: input.dueDate, currency: doc.currency, description: `Progress invoice on ${doc.kind === "PROPOSAL" ? "proposal" : "estimate"} ${doc.number}`, lines, estimateId: doc.id },
+      { customerId: doc.customerId, invoiceDate: input.date ?? new Date().toISOString().slice(0, 10), dueDate: input.dueDate, currency: doc.currency, description: `Progress invoice on ${doc.kind === "PROPOSAL" ? "proposal" : "estimate"} ${doc.number}`, lines, branchId: doc.branchId, estimateId: doc.id },
       actor,
     );
     for (const l of lines) await prisma.commercialDocumentLine.update({ where: { id: l.estimateLineId }, data: { billedQuantity: { increment: l.estimateQuantity } } });

@@ -41,7 +41,7 @@ export function WithholdingTaxReport() {
         description="Tax withheld from supplier payments in the period, to declare and pay to RRA."
         actions={
           <>
-            <ExportButtons path={`/api/v1/ap/reports/withholding?from=${from}&to=${to}`} filename={`withholding-tax-${from}-${to}`} />
+            <ExportButtons path={`/api/v1/ap/reports/withholding?from=${from}&to=${to}`} filename={`withholding-tax-${from}-${to}`} schedule="withholding-tax" />
             <button type="button" className="btn" onClick={() => window.print()}>
               <Printer size={16} aria-hidden="true" />
               Print

@@ -17,7 +17,7 @@ export function addDimensionParams(params: URLSearchParams, query: URLSearchPara
   return params;
 }
 
-/** Cost centre, project and branch selects kept in the page's query string. */
+/** Class, project and location selects kept in the page's query string. */
 export function DimensionFilters({ query }: { query: URLSearchParams }) {
   const dimensions = useResource<Dimension[]>("/api/v1/books/dimensions");
   const branches = useResource<BranchRow[]>("/api/v1/books/dimensions/report?kind=BRANCH");
@@ -26,18 +26,18 @@ export function DimensionFilters({ query }: { query: URLSearchParams }) {
     ...(dimensions.data ?? []).filter((d) => d.kind === kind).map((d) => ({ value: d.code, label: `${d.code} · ${d.name}` })),
   ];
   const branchOptions = [
-    { value: "", label: "All branches" },
+    { value: "", label: "All locations" },
     ...(branches.data ?? []).filter((b) => b.key !== "Unassigned").map((b) => ({ value: b.key, label: b.name ?? b.key })),
   ];
   return (
     <>
-      <Field label="Cost centre">
-        <Select value={query.get("costCentre") ?? ""} onChange={(v) => setQueryParam("costCentre", v || null)} options={options("COST_CENTRE", "All cost centres")} style={{ minWidth: 160 }} />
+      <Field label="Class">
+        <Select value={query.get("costCentre") ?? ""} onChange={(v) => setQueryParam("costCentre", v || null)} options={options("COST_CENTRE", "All classes")} style={{ minWidth: 160 }} />
       </Field>
       <Field label="Project">
         <Select value={query.get("project") ?? ""} onChange={(v) => setQueryParam("project", v || null)} options={options("PROJECT", "All projects")} style={{ minWidth: 160 }} />
       </Field>
-      <Field label="Branch">
+      <Field label="Location">
         <Select value={query.get("branchId") ?? ""} onChange={(v) => setQueryParam("branchId", v || null)} options={branchOptions} style={{ minWidth: 160 }} />
       </Field>
     </>

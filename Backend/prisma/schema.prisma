@@ -229,6 +229,13 @@ model Company {
   customerBillingRates  CustomerBillingRate[]
   workspaceRecords      WorkspaceRecord[]
 
+  outboundEmails  OutboundEmail[]
+  reportSchedules ReportSchedule[]
+  importedRecords ImportedRecord[]
+  paymentConnection PaymentConnection?
+  onlinePayments OnlinePayment[]
+  aiRequests AiRequest[]
+
   @@map("companies")
 }
 
@@ -528,10 +535,17 @@ model DefaultPostingAccounts {
   @@map("default_posting_accounts")
 }
 
+/// Who keeps stock quantities: the ERP, or this app for companies that don't use the ERP for stock.
+enum StockOwner {
+  ERP
+  ACCOUNTING
+}
+
 model InventoryAccountingSettings {
   id                         String                   @id @default(cuid())
   companyId                  String                   @unique
   valuationMethod            InventoryValuationMethod @default(WEIGHTED_AVERAGE)
+  stockOwner                 StockOwner               @default(ERP)
   automaticCogsPosting       Boolean                  @default(true)
   negativeInventoryPolicy    String                   @default("PREVENT")
   adjustmentRequiresApproval Boolean                  @default(true)
@@ -951,6 +965,9 @@ model GlEntry {
   @@index([companyId, accountId, postingDate])
   @@index([companyId, transactionDate])
   @@index([companyId, journalId])
+  @@index([companyId, costCentre, transactionDate])
+  @@index([companyId, project, transactionDate])
+  @@index([companyId, branchId, transactionDate])
   @@map("gl_entries")
 }
 
@@ -1137,6 +1154,8 @@ model ArInvoice {
   amountPaid           Decimal          @default(0) @db.Decimal(18, 4)
   amountCredited       Decimal          @default(0) @db.Decimal(18, 4)
   description          String?
+  /// Location (branch) the whole document belongs to
+  branchId             String?
   journalId            String?
   sourceModule         String?
   sourceDocumentType   String?
@@ -1144,12 +1163,18 @@ model ArInvoice {
   sourceDocumentNumber String?
   /// PRINT_LATER or SEND_LATER until printed or emailed, then PRINTED or SENT (Sales settings: preferred delivery method)
   deliveryStatus       String?
+  /// When the customer opened the private link
+  firstViewedAt        DateTime?
+  lastViewedAt         DateTime?
+  viewCount            Int              @default(0)
   shipTo               String?
   shipVia              String?
   shipDate             DateTime?
   tags                 String[]         @default([])
   /// The estimate this progress invoice bills part of
   estimateId           String?
+  /// Made as a sales receipt: sold and paid in one step
+  isSalesReceipt       Boolean          @default(false)
   createdByErpUserId   Int?
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
@@ -1163,6 +1188,7 @@ model ArInvoice {
 
   @@unique([companyId, invoiceNumber])
   @@index([companyId, estimateId])
+  @@index([companyId, isSalesReceipt, invoiceDate])
   @@index([companyId, customerId, status])
   @@index([companyId, dueDate])
   @@index([companyId, sourceDocumentType, sourceDocumentId])
@@ -1182,6 +1208,9 @@ model ArInvoiceLine {
   taxRate           Decimal   @default(0) @db.Decimal(9, 4)
   tax               Decimal   @default(0) @db.Decimal(18, 4)
   accountId         String?
+  /// Class (a cost centre code) and project (a project code) this line belongs to
+  costCentre        String?
+  project           String?
   /// Product or service sold, for sales by product
   itemId            String?
   /// Estimate line this progress invoice line bills, and the quantity of it billed
@@ -1201,27 +1230,30 @@ model ArInvoiceLine {
 }
 
 model ArReceipt {
-  id                 String           @id @default(cuid())
-  companyId          String
-  customerId         String
-  receiptNumber      String
-  receiptDate        DateTime
-  method             ArPaymentMethod  @default(CASH)
-  amount             Decimal          @db.Decimal(18, 4)
-  currency           String           @default("RWF")
-  exchangeRate       Decimal          @default(1) @db.Decimal(18, 8)
-  unallocated        Decimal          @default(0) @db.Decimal(18, 4)
-  status             ArDocumentStatus @default(POSTED)
-  reference          String?
-  journalId          String?
-  description        String?
-  financialAccountId String?
-  sourceModule       String?
-  sourceDocumentType String?
-  sourceDocumentId   String?
-  createdByErpUserId Int?
-  createdAt          DateTime         @default(now())
-  updatedAt          DateTime         @updatedAt
+  id                   String           @id @default(cuid())
+  companyId            String
+  customerId           String
+  receiptNumber        String
+  receiptDate          DateTime
+  method               ArPaymentMethod  @default(CASH)
+  amount               Decimal          @db.Decimal(18, 4)
+  currency             String           @default("RWF")
+  exchangeRate         Decimal          @default(1) @db.Decimal(18, 8)
+  unallocated          Decimal          @default(0) @db.Decimal(18, 4)
+  status               ArDocumentStatus @default(POSTED)
+  reference            String?
+  journalId            String?
+  description          String?
+  financialAccountId   String?
+  /// Kept in undeposited funds until a bank deposit takes it in
+  heldForDeposit       Boolean          @default(false)
+  depositTransactionId String?
+  sourceModule         String?
+  sourceDocumentType   String?
+  sourceDocumentId     String?
+  createdByErpUserId   Int?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
 
   company     Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
   customer    Customer       @relation(fields: [customerId], references: [id])
@@ -1229,7 +1261,9 @@ model ArReceipt {
 
   @@unique([companyId, receiptNumber])
   @@index([companyId, customerId])
+  @@index([companyId, receiptDate])
   @@index([companyId, sourceDocumentType, sourceDocumentId])
+  @@index([companyId, heldForDeposit, depositTransactionId])
   @@map("ar_receipts")
 }
 
@@ -1267,6 +1301,8 @@ model ArCreditNote {
   status             ArDocumentStatus @default(POSTED)
   journalId          String?
   description        String?
+  /// Location (branch) the whole document belongs to
+  branchId           String?
   sourceModule       String?
   sourceDocumentType String?
   sourceDocumentId   String?
@@ -1544,6 +1580,8 @@ model ApBill {
   amountCredited        Decimal          @default(0) @db.Decimal(18, 4)
   expenseAccountId      String?
   description           String?
+  /// Location (branch) the whole document belongs to
+  branchId              String?
   journalId             String?
   sourceModule          String?
   sourceDocumentType    String?
@@ -1589,7 +1627,12 @@ model ApBillLine {
   taxCode         String?
   taxRate         Decimal @default(0) @db.Decimal(9, 4)
   tax             Decimal @default(0) @db.Decimal(18, 4)
+  /// The product bought; stock items go into stock when this app keeps stock.
+  itemId          String?
   accountId       String?
+  /// Class (a cost centre code) and project (a project code) this line belongs to
+  costCentre      String?
+  project         String?
   /// Expenses settings: the customer this cost is for, whether it can be charged on, and the invoice that charged it
   customerId      String?
   billable        Boolean @default(false)
@@ -1692,6 +1735,8 @@ model ApCreditNote {
   unapplied          Decimal          @default(0) @db.Decimal(18, 4)
   journalId          String?
   description        String?
+  /// Location (branch) the whole document belongs to
+  branchId           String?
   createdByErpUserId Int?
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
@@ -1840,6 +1885,8 @@ enum ItemType {
   SERVICE
   NON_INVENTORY
   INVENTORY
+  /// A set of items sold together; it opens into its items on sales forms and never holds stock.
+  BUNDLE
 }
 
 /// Products and services. Stock items come from the ERP (externalProductId); services and non-stock items are created here.
@@ -1877,11 +1924,28 @@ model InventoryItem {
   commercialLines   CommercialDocumentLine[]
   itemReceiptLines  ItemReceiptLine[]
   adjustmentLines   InventoryAdjustmentLine[]
+  components        ItemBundleComponent[]     @relation("BundleItems")
+  inBundles         ItemBundleComponent[]     @relation("BundleComponent")
 
   @@unique([companyId, externalProductId])
   @@index([companyId, name])
   @@index([companyId, type, isActive])
   @@map("inventory_items")
+}
+
+model ItemBundleComponent {
+  id       String  @id @default(cuid())
+  bundleId String
+  itemId   String
+  position Int
+  quantity Decimal @db.Decimal(18, 4)
+
+  bundle InventoryItem @relation("BundleItems", fields: [bundleId], references: [id], onDelete: Cascade)
+  item   InventoryItem @relation("BundleComponent", fields: [itemId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([bundleId, itemId])
+  @@index([itemId])
+  @@map("item_bundle_components")
 }
 
 model InventoryLocation {
@@ -1951,13 +2015,26 @@ model InventoryMovement {
   journalId          String?
   /// Sales recorded before cost of sales came from valuation; their cost is in the sale journal.
   costInSaleJournal  Boolean               @default(false)
+  /// The document in this app that moved the stock, and its line.
+  sourceDocumentType String?
+  sourceDocumentId   String?
+  sourceLine         Int?
+  /// The movement this one takes back (a void, a correction or a return).
+  undoesId           String?
+  costCentre         String?
+  project            String?
   createdAt          DateTime              @default(now())
 
-  company  Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  item     InventoryItem     @relation(fields: [itemId], references: [id], onDelete: Cascade)
-  location InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  company  Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  item     InventoryItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  location InventoryLocation    @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  undoes   InventoryMovement?   @relation("MovementUndo", fields: [undoesId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  undoneBy InventoryMovement[]  @relation("MovementUndo")
+  draws    InventoryLayerDraw[]
 
   @@unique([companyId, sourceKey])
+  @@index([companyId, sourceDocumentType, sourceDocumentId])
+  @@index([undoesId])
   @@index([companyId, movementDate])
   @@index([companyId, kind, movementDate])
   @@index([itemId, locationId, movementDate])
@@ -1982,8 +2059,25 @@ model InventoryCostLayer {
   item     InventoryItem     @relation(fields: [itemId], references: [id], onDelete: Cascade)
   location InventoryLocation @relation(fields: [locationId], references: [id], onDelete: Cascade)
 
+  draws InventoryLayerDraw[]
+
   @@index([itemId, locationId, receivedAt])
   @@map("inventory_cost_layers")
+}
+
+/// Which purchase cost each sale used, so a void puts exactly that cost back.
+model InventoryLayerDraw {
+  id         String  @id @default(cuid())
+  movementId String
+  layerId    String
+  quantity   Decimal @db.Decimal(18, 4)
+
+  movement InventoryMovement  @relation(fields: [movementId], references: [id], onDelete: Cascade)
+  layer    InventoryCostLayer @relation(fields: [layerId], references: [id], onDelete: Cascade)
+
+  @@index([movementId])
+  @@index([layerId])
+  @@map("inventory_layer_draws")
 }
 
 // ── Phase 7: Banking & reconciliation ─────────────────────────────
@@ -2078,6 +2172,8 @@ model BankTransaction {
   apPaymentId               String?
   arRefundId                String?
   description               String?
+  /// Location (branch) the whole document belongs to
+  branchId                  String?
   /// Account lines chosen by the user: [{ accountId, amount, description }]
   lines                     Json?
   countedAmount             Decimal?              @db.Decimal(18, 4)
@@ -2488,6 +2584,8 @@ model Expense {
   reference            String?
   branch               String?
   department           String?
+  /// Location (branch) the whole document belongs to
+  branchId             String?
   costCentre           String?
   project              String?
   receiptReference     String?
@@ -3722,6 +3820,8 @@ model CommercialDocument {
   total              Decimal                  @db.Decimal(18, 4)
   deposit            Decimal                  @default(0) @db.Decimal(18, 4)
   projectId          String?
+  /// Location (branch) the whole document belongs to
+  branchId           String?
   convertedToType    String?
   convertedToId      String?
   convertedToNumber  String?
@@ -3751,6 +3851,9 @@ model CommercialDocumentLine {
   serviceDate      DateTime?
   itemId           String?
   accountId        String?
+  /// Class (a cost centre code) and project (a project code) this line belongs to
+  costCentre       String?
+  project          String?
   quantity         Decimal   @db.Decimal(18, 4)
   unitPrice        Decimal   @db.Decimal(18, 4)
   discount         Decimal   @default(0) @db.Decimal(18, 4)
@@ -3771,6 +3874,7 @@ model CommercialDocumentLine {
 enum ItemReceiptStatus {
   RECEIVED
   BILLED
+  VOID
 }
 
 /// Goods received before the supplier's bill: inventory is debited against goods received not invoiced.
@@ -3787,6 +3891,8 @@ model ItemReceipt {
   value              Decimal           @db.Decimal(18, 4)
   status             ItemReceiptStatus @default(RECEIVED)
   billId             String?
+  voidedAt           DateTime?
+  voidReason         String?
   createdByErpUserId Int?
   createdAt          DateTime          @default(now())
 
@@ -3986,6 +4092,8 @@ model Employee {
   payFrequency       String?
   currency           String?
   basicSalary        Decimal?  @db.Decimal(18, 4)
+  /// What an hour of this person costs the business, for project labour cost. Restricted to team:manage.
+  hourlyCost         Decimal?  @db.Decimal(18, 4)
   /// The salary when field encryption is on; basicSalary is then empty.
   basicSalaryEnc     String?
   effectiveFrom      DateTime?
@@ -4020,6 +4128,8 @@ model TimeActivity {
   durationMinutes    Int
   billable           Boolean  @default(false)
   hourlyRate         Decimal? @db.Decimal(18, 4)
+  /// The person's cost per hour when the time was saved: a management figure, never posted
+  costRate           Decimal? @db.Decimal(18, 4)
   notes              String?
   batchId            String?
   /// A contractor (supplier) who did the work, instead of an employee
@@ -4177,6 +4287,8 @@ model RecurringTemplate {
   partyName          String?
   amount             Decimal?  @db.Decimal(18, 4)
   payload            Json?
+  /// Emails each invoice to the customer as it is created
+  autoSend           Boolean   @default(false)
   isActive           Boolean   @default(true)
   lastError          String?
   createdByErpUserId Int?
@@ -4447,6 +4559,9 @@ model ReceiptInboxItem {
   status             String   @default("NEW")
   note               String?
   expenseId          String?
+  /// What the AI service read from the file; a person checks it before anything is created.
+  reading            Json?
+  readAt             DateTime?
   createdByErpUserId Int?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
@@ -4472,4 +4587,149 @@ model BackupRun {
 
   @@index([startedAt])
   @@map("backup_runs")
+}
+
+/// Emails to customers and report readers, sent in the background with retries.
+model OutboundEmail {
+  id                 String    @id @default(cuid())
+  companyId          String
+  /// INVOICE or REPORT
+  kind               String
+  entityId           String
+  title              String
+  recipients         String?
+  options            Json?
+  /// PENDING, SENT, FAILED or CANCELLED
+  status             String    @default("PENDING")
+  attempts           Int       @default(0)
+  nextAttemptAt      DateTime  @default(now())
+  lastError          String?
+  sentAt             DateTime?
+  createdByErpUserId Int?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([companyId, createdAt])
+  @@map("outbound_emails")
+}
+
+/// What each imported row or document became, so the same file can't be imported twice.
+model ImportedRecord {
+  id                 String   @id @default(cuid())
+  companyId          String
+  type               String
+  sourceKey          String
+  entityId           String
+  entityNumber       String?
+  createdByErpUserId Int?
+  createdAt          DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, type, sourceKey])
+  @@map("imported_records")
+}
+
+/// A report emailed on a schedule. Each run queues one OutboundEmail of kind REPORT.
+model ReportSchedule {
+  id                 String    @id @default(cuid())
+  companyId          String
+  report             String
+  name               String
+  /// LAST_MONTH, THIS_MONTH, LAST_WEEK, YESTERDAY, LAST_QUARTER, YEAR_TO_DATE or LAST_YEAR
+  period             String
+  /// pdf, xlsx or csv
+  format             String
+  recipients         String
+  message            String?
+  /// DAILY, WEEKLY, MONTHLY or YEARLY
+  interval           String
+  every              Int       @default(1)
+  startDate          DateTime
+  occurrences        Int       @default(0)
+  nextDate           DateTime?
+  previousDate       DateTime?
+  isActive           Boolean   @default(true)
+  createdByErpUserId Int?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, nextDate])
+  @@map("report_schedules")
+}
+
+/// The company's own mobile money merchant account. Its keys are stored encrypted.
+model PaymentConnection {
+  id                 String   @id @default(cuid())
+  companyId          String   @unique
+  provider           String   @default("PAYPACK")
+  clientId           String
+  clientSecret       String
+  webhookSecret      String
+  /// Names this company in the address the provider notifies.
+  webhookToken       String   @unique
+  financialAccountId String
+  createdByErpUserId Int?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@map("payment_connections")
+}
+
+/// A mobile money payment a customer started from an invoice's pay link, or money that arrived without one.
+model OnlinePayment {
+  id          String    @id @default(cuid())
+  companyId   String
+  invoiceId   String?
+  customerId  String?
+  provider    String
+  /// The provider's own reference; the same one is only ever recorded once.
+  reference   String?
+  phone       String
+  amount      Decimal   @db.Decimal(18, 4)
+  fee         Decimal?  @db.Decimal(18, 4)
+  currency    String    @default("RWF")
+  /// PENDING, PAID (money in, not yet in the books), RECORDED, FAILED, EXPIRED or UNMATCHED
+  status      String    @default("PENDING")
+  receiptId   String?
+  lastError   String?
+  attempts    Int       @default(0)
+  nextCheckAt DateTime?
+  confirmedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, reference])
+  @@index([companyId, status, createdAt])
+  @@index([invoiceId, createdAt])
+  @@index([status, nextCheckAt])
+  @@map("online_payments")
+}
+
+/// One request to the AI service: who asked, when and how much it used. Never what was asked or answered.
+model AiRequest {
+  id           String   @id @default(cuid())
+  companyId    String
+  erpUserId    Int
+  /// RECEIPT or QUESTION
+  kind         String
+  /// RUNNING, DONE or FAILED
+  status       String   @default("RUNNING")
+  inputTokens  Int      @default(0)
+  outputTokens Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, createdAt])
+  @@map("ai_requests")
 }

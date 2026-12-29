@@ -1,14 +1,16 @@
 import { Plus } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
 import { type Column, DataTable } from "../components/DataTable";
 import { useFeedback } from "../components/feedback";
+import { OpenLink } from "../components/OpenLink";
 import { Select } from "../components/Select";
 import { Badge, Drawer, EmptyState, Loadable, PageHeader, type Tone } from "../components/ui";
 import { type ApprovalRequest, type ApprovalRequirement, APPROVAL_LABEL, APPROVAL_TONE, type JournalDetail } from "../lib/approvals";
 import { useCompany } from "../lib/company";
 import { amount, date, dateTime, humanize, moduleLabel, plural, toNumber } from "../lib/format";
-import { Link, navigate, setQueryParam, useLocation } from "../lib/router";
+import { useUserNames } from "../lib/people";
+import { Link, setQueryParam, useLocation } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 import type { Journal, JournalStatus } from "../lib/types";
 import { ApprovalHistory, ApprovalProgress } from "./Approvals";
@@ -146,7 +148,8 @@ function lastNote(approval: ApprovalRequest, decision: "RETURNED" | "REJECTED") 
   return [...approval.decisions].filter((d) => d.decision === decision).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.note;
 }
 
-function JournalDrawer({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
+export function JournalDrawer({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged?: () => void }) {
+  const who = useUserNames();
   const { api, can } = useSession();
   const { toast, confirm } = useFeedback();
   const { currency } = useCompany();
@@ -159,7 +162,7 @@ function JournalDrawer({ id, onClose, onChanged }: { id: string; onClose: () => 
   function refresh() {
     journal.reload();
     requirement.reload();
-    onChanged();
+    onChanged?.();
   }
 
   async function run(action: () => Promise<string>) {
@@ -293,6 +296,14 @@ function JournalDrawer({ id, onClose, onChanged }: { id: string; onClose: () => 
               <dd>
                 <JournalStatusBadge status={j.status} always />
               </dd>
+              {j.source && (
+                <>
+                  <dt>Made by</dt>
+                  <dd>
+                    <OpenLink to={j.source.path ?? `${j.source.kind}:${j.source.id}`}>{j.source.label}</OpenLink>
+                  </dd>
+                </>
+              )}
               <dt>Journal date</dt>
               <dd>{date(j.journalDate)}</dd>
               {j.postingDate && (
@@ -300,7 +311,7 @@ function JournalDrawer({ id, onClose, onChanged }: { id: string; onClose: () => 
                   <dt>Posted</dt>
                   <dd>
                     {dateTime(j.postingDate)}
-                    {j.postedByErpUserId ? ` · User #${j.postedByErpUserId}` : ""}
+                    {j.postedByErpUserId ? ` · ${who(j.postedByErpUserId)}` : ""}
                   </dd>
                 </>
               )}
@@ -319,22 +330,20 @@ function JournalDrawer({ id, onClose, onChanged }: { id: string; onClose: () => 
               {j.createdByErpUserId && (
                 <>
                   <dt>Prepared by</dt>
-                  <dd>User #{j.createdByErpUserId}</dd>
+                  <dd>{who(j.createdByErpUserId)}</dd>
                 </>
               )}
               {j.approvedByErpUserId && (
                 <>
                   <dt>Approved by</dt>
-                  <dd>User #{j.approvedByErpUserId}</dd>
+                  <dd>{who(j.approvedByErpUserId)}</dd>
                 </>
               )}
               {(j.reversedJournalId || j.reversesJournalId) && (
                 <>
                   <dt>{j.reversesJournalId ? "Reverses" : "Reversed by"}</dt>
                   <dd>
-                    <button type="button" className="link-button" onClick={() => navigate(`/journals?id=${j.reversesJournalId ?? j.reversedJournalId}`, { replace: true })}>
-                      View entry
-                    </button>
+                    <OpenLink to={`JOURNAL:${j.reversesJournalId ?? j.reversedJournalId}`}>View entry</OpenLink>
                   </dd>
                 </>
               )}
@@ -387,7 +396,7 @@ function JournalDrawer({ id, onClose, onChanged }: { id: string; onClose: () => 
                 </thead>
                 <tbody>
                   {j.lines.map((l) => {
-                    const tags = [l.costCentre && `Cost centre ${l.costCentre}`, l.project && `Project ${l.project}`].filter(Boolean).join(" · ");
+                    const tags = [l.costCentre && `Class ${l.costCentre}`, l.project && `Project ${l.project}`].filter(Boolean).join(" · ");
                     return (
                       <tr key={l.id}>
                         <td>

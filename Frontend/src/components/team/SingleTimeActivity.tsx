@@ -1,4 +1,4 @@
-import { Clock, HelpCircle, Settings, X } from "lucide-react";
+import { HelpCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { navigate, useLocation } from "../../lib/router";
 import { useResource, useSession } from "../../lib/session";
@@ -6,8 +6,10 @@ import { defaultRate, formatMinutes, minutesBetween, parseDuration, personKey, p
 import { useProjects } from "../../lib/projects";
 import { rwf, useCustomers } from "../../lib/txn";
 import { useFeedback } from "../feedback";
+import { PageHeader } from "../ui";
+import { isoDay } from "../../lib/format";
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => isoDay();
 
 /** One time entry. Opened with ?id=<entry> it edits that entry, until it is billed. */
 export function SingleTimeActivity() {
@@ -113,29 +115,19 @@ export function SingleTimeActivity() {
 
   return (
     <div className="ee-time-page">
-      <header className="ee-time-top">
-        <div className="ee-time-brand">
-          <img src="/logo.jpeg" alt="" width={28} height={28} />
-          <span>Excel Edge ERP</span>
-          <span className="ee-time-sep" />
-          <span className="ee-time-title-icon" aria-hidden="true">
-            <Clock size={18} strokeWidth={1.5} />
-          </span>
-          <div>
-            <strong>{editId ? "Edit time activity" : "Single time activity"}</strong>
-            <div className="ee-time-sub">Single day entry</div>
-          </div>
-        </div>
-        <div className="ee-time-top-actions">
-          <button type="button" className="ee-icon-btn" aria-label="Time settings" title="Time settings" onClick={() => navigate("/settings/time")}>
-            <Settings size={18} strokeWidth={1.5} />
-          </button>
-          <span className="ee-time-sep" />
-          <button type="button" className="ee-icon-btn" aria-label="Close" onClick={close}>
-            <X size={20} strokeWidth={1.5} />
-          </button>
-        </div>
-      </header>
+      <PageHeader
+        title={editId ? "Edit time entry" : "New time entry"}
+        actions={
+          <>
+            <button type="button" className="btn btn-quiet" onClick={() => navigate("/settings/time")}>
+              Time settings
+            </button>
+            <button type="button" className="btn" onClick={close}>
+              Close
+            </button>
+          </>
+        }
+      />
 
       <div className="ee-time-body">
         {editId && existing.loading ? <p className="muted">Loading…</p> : null}
