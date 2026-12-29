@@ -1,3 +1,4 @@
+import { businessNow } from "../../lib/business-day";
 import { retiredPracticeId } from "../../lib/practice";
 import { followUpPayments } from "../payments/online-payments.service";
 import { claimOnce, withJobLock } from "../../lib/job-lock";
@@ -94,7 +95,7 @@ export async function dailyAlerts(companyId: string, now: Date) {
 /** Opens started periods and runs due recurring journals and expenses, once per UTC day. */
 async function runDailyWork(companyId: string, now: Date) {
   const summary = { periodsOpened: 0, recurringJournals: 0, recurringExpenses: 0, recurringDocuments: 0 };
-  summary.periodsOpened = await openStartedPeriods(companyId, now);
+  summary.periodsOpened = await openStartedPeriods(companyId, businessNow(now));
 
   if (await prisma.recurringJournal.count({ where: { companyId, isActive: true, nextRunDate: { lte: now } } })) {
     try {

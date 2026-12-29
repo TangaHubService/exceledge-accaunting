@@ -23,6 +23,7 @@ import {
   type JournalLineDraft,
 } from "@exceledge/accounting-domain";
 import type { ArPaymentMethod, CustomerType, Prisma } from "@prisma/client";
+import { businessNow } from "../../lib/business-day";
 import { locationOf } from "../../lib/dimensions";
 import { assertFunctionalDocument, assertPlausibleTax, defaultsFor, functionalCurrencyOf, fxAccounts, money, nextNumber, openingContraAccount, priceDocumentLines, realizedFxLines, resolveDocumentMoney, settlementDefaults } from "../../lib/documents";
 import { salesPrefs } from "../../lib/company-settings";
@@ -205,7 +206,7 @@ export async function createCustomer(
   if (opening < 0) throw new Error("Opening balance can't be negative; record a credit note or deposit for money you owe the customer");
   const openingDate = input.openingBalanceDate ? new Date(`${input.openingBalanceDate}T00:00:00.000Z`) : new Date();
   if (Number.isNaN(openingDate.getTime())) throw new Error("Opening balance date must be yyyy-mm-dd");
-  if (openingDate > new Date()) throw new Error("Opening balance date can't be in the future");
+  if (openingDate > businessNow()) throw new Error("Opening balance date can't be in the future");
   const customer = await prisma.customer.create({
     data: {
       companyId,

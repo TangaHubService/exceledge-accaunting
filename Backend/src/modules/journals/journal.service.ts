@@ -9,6 +9,7 @@ import {
   type JournalLineDraft,
 } from "@exceledge/accounting-domain";
 import type { JournalStatus, JournalType, PeriodStatus, Prisma } from "@prisma/client";
+import { businessNow } from "../../lib/business-day";
 import { allocateNumber } from "../../lib/numbering";
 import { inTransaction, prisma } from "../../lib/prisma";
 import { approvalControls, latestApprovalFor, planFor, requestApproval, resubmitApproval } from "../approvals/approval.service";
@@ -50,7 +51,7 @@ export async function assertOpenPeriod(companyId: string, date: Date, opts: { fo
   if (lockDate && date <= lockDate) {
     throw new Error(`Transactions dated on or before ${lockDate.toISOString().slice(0, 10)} are locked`);
   }
-  if (period.status === "FUTURE" && period.startDate <= new Date()) {
+  if (period.status === "FUTURE" && period.startDate <= businessNow()) {
     await prisma.accountingPeriod.updateMany({ where: { id: period.id, status: "FUTURE" }, data: { status: "OPEN" } });
   }
   // FOR SHARE holds off a close of this period until the posting transaction ends, and sees a close that committed first.
@@ -66,7 +67,7 @@ export async function assertOpenPeriod(companyId: string, date: Date, opts: { fo
 }
 
 /** Opens every FUTURE period that has started, e.g. after activation or a new financial year. */
-export async function openStartedPeriods(companyId: string, asOf = new Date()) {
+export async function openStartedPeriods(companyId: string, asOf = businessNow()) {
   const result = await prisma.accountingPeriod.updateMany({
     where: { financialYear: { companyId }, status: "FUTURE", startDate: { lte: asOf } },
     data: { status: "OPEN" },
@@ -195,7 +196,7 @@ export async function assertDimensions(
 }
 
 /** Backdated/future-dated classification of a date and the setup policy that applies to it. */
-export async function datePolicyFor(companyId: string, date: Date, now = new Date()) {
+export async function datePolicyFor(companyId: string, date: Date, now = businessNow()) {
   const current = await prisma.accountingPeriod.findFirst({
     where: { financialYear: { companyId }, startDate: { lte: now }, endDate: { gte: now } },
   });

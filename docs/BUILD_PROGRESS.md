@@ -2,7 +2,7 @@
 
 Order and scope: `docs/PLAN.md`. Update this file after every slice.
 
-**Now:** all nine phases are built on branch `feat/quickbooks-parity-phase-1`. Nothing is committed. What still needs an outside account, a decision or the ERP is under "Before customers use it".
+**Now:** all nine phases are merged into `main`. Fixes found afterwards are on `chore/green-checks`. What still needs an outside account, a decision or the ERP is under "Before customers use it".
 
 ## Phase 1: finished work ready for `main`
 
@@ -117,7 +117,7 @@ Companies linked to the ERP work exactly as before: their documents here never m
 
 ### Known problems
 
-- The server still uses UTC for "today", so between midnight and 2 am a document dated today can count as future-dated.
+- Reports and dates the server fills in still use the UTC day, so between midnight and 2 am they can show yesterday. Posting a document dated today works at any hour.
 - **Before 1 January:** every company must create its 2027 year (one click on the dashboard), or nothing dated after 31 December can post.
 
 ### Not tested
@@ -137,7 +137,7 @@ Companies linked to the ERP work exactly as before: their documents here never m
 
 **A user can now:** open the source document from journal and report lines, see "Entries in the books" on a document, and have reports emailed on a schedule. 13 more reports are worked out on the server.
 
-**Not finished:** exempt and zero-rated ERP sales in the VAT return need data from the ERP. Some standard reports still say "not connected". Custom reports and favourites are kept on one device only. A schedule keeps sending if the person who made it later loses access.
+**Not finished:** exempt and zero-rated ERP sales in the VAT return need data from the ERP. Some standard reports still say "not connected". Custom reports and favourites are kept on one device only. A schedule stops when its owner loses access through Users and roles here; a change made only in the ERP is not noticed.
 
 ## Phase 6: imports and moving from QuickBooks
 
@@ -198,6 +198,17 @@ Every sidebar page and tab was opened on a test company and searched for made-up
 
 **Not available:** employee documents and photos, and importing a budget from a file.
 
+## After the merge
+
+| Fault | Fix |
+|---|---|
+| GitHub's backend check failed on every run, and a daily backup would be marked failed, when the PostgreSQL tools are newer than the server | `backup.service.ts` accepts only that one harmless restore error |
+| High-severity warning in the Excel package's zip library | Newer `unzipper` and `uuid` through `overrides`; `semver` updated |
+| Scheduled reports went on after their owner was removed, switched off or given a smaller role | They stop, waiting emails are cancelled and a notification says so |
+| From midnight to 2 am in Rwanda, today's date was refused as "in the future", so nothing could post early on 1 January | `lib/business-day.ts` |
+
+**Checks:** `after-merge.test.ts` (7 tests; 5 failed before the fixes).
+
 ## Before customers use it
 
 1. **Before 1 January:** each company must create its 2027 year (one click on the dashboard).
@@ -225,7 +236,7 @@ Use a throwaway database, never `.env`: export `DATABASE_URL`, `JWT_SECRET` and 
 
 ## Last full run
 
-29 December 2026, after the sidebar check: backend 565 of 565 (with the combined sidebar), domain 109 of 109, type checks and frontend build clean, audit scenarios 80 pass and 0 fail. The money check matches for FIFO, average cost and no stock (`own-stock.test.ts`, `money-check.test.ts`). All 182 fixed page addresses opened at 375, 768 and 1440 px with no error and no sideways scroll, using a stand-in for the ERP. Buttons on all 141 menu pages and tabs were clicked, except ones that save, send or delete.
+29 December 2026, after the merge fixes: backend 572 of 572, domain 109 of 109, type checks and frontend build clean, audit scenarios 80 pass and 0 fail. The money check matches for FIFO, average cost and no stock (`own-stock.test.ts`, `money-check.test.ts`). All 182 fixed page addresses opened at 375, 768 and 1440 px with no error and no sideways scroll, using a stand-in for the ERP. Buttons on all 141 menu pages and tabs were clicked, except ones that save, send or delete.
 
 In an earlier run with the clock moved to 5 January 2027, 419 of 430 passed. Seven were in `wave-c-closing.test.ts`, now fixed and passing on both dates. The other four (`wave-d-platform`, `quickbooks-gaps-2`) compare the app's clock with database timestamps, which that simulation leaves at the real time. After 1 January, confirm all pass.
 

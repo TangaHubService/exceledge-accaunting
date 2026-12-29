@@ -17,6 +17,7 @@ export function pgEnv(databaseUrl: string) {
   const ssl = u.searchParams.get("sslmode");
   return {
     PATH: process.env.PATH ?? "",
+    LC_ALL: "C", // English messages, which restore() reads
     PGHOST: u.hostname,
     PGPORT: u.port || "5432",
     PGUSER: decodeURIComponent(u.username),
@@ -78,6 +79,21 @@ export async function runBackup(dir = env.backupDir, options: { verify?: boolean
   }
 }
 
+/**
+ * pg_restore from PostgreSQL 17 or newer first sets transaction_timeout, which an older server doesn't know. That one
+ * refusal changes nothing in the data; any other error means the backup can't be trusted.
+ */
+async function restore(file: string, database: string, pg: NodeJS.ProcessEnv) {
+  try {
+    await run("pg_restore", ["--no-owner", "--no-privileges", "--dbname", database, file], { env: pg });
+  } catch (e) {
+    const { stderr = "", code } = e as { stderr?: string; code?: unknown };
+    const errors = stderr.split("\n").filter((l) => l.startsWith("pg_restore: error:"));
+    const harmless = (l: string) => l.includes('unrecognized configuration parameter "transaction_timeout"');
+    if (code !== 1 || !errors.length || !errors.every(harmless)) throw new Error(errors.find((l) => !harmless(l)) ?? (stderr.trim() || (e as Error).message));
+  }
+}
+
 /** Restores into a throwaway database and compares. Returns what is wrong, or null. */
 async function verifyBackup(file: string, url: string, before: Record<string, string>) {
   const pg = pgEnv(url);
@@ -88,7 +104,7 @@ async function verifyBackup(file: string, url: string, before: Record<string, st
   copyUrl.pathname = `/${name}`;
   const copy = new PrismaClient({ datasources: { db: { url: copyUrl.toString() } } });
   try {
-    await run("pg_restore", ["--no-owner", "--no-privileges", "--exit-on-error", "--dbname", name, file], { env: pg });
+    await restore(file, name, pg);
     const restored = await fingerprint(copy);
     if (restored.debit !== restored.credit) return `The restored books don't balance: ${restored.debit} against ${restored.credit}`;
     // Work goes on during a backup, so the copy may hold more than the first count, never less.

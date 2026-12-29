@@ -2,7 +2,8 @@ import { env } from "../../config/env";
 import { prisma } from "../../lib/prisma";
 import { isPracticeId } from "../../lib/practice";
 import { writeAudit } from "../audit/audit.service";
-import { clearAccessCache } from "./access.service";
+import { stopSchedulesOf } from "../books/report-schedules.service";
+import { clearAccessCache, effectiveAccess } from "./access.service";
 import { getRole, roleHolders } from "./roles.service";
 
 /**
@@ -209,6 +210,8 @@ export async function updateUser(
     }
     await prisma.inviteRoleAssignment.deleteMany({ where: { companyId, email: target.email.toLowerCase() } });
     clearAccessCache();
+    const access = await effectiveAccess({ erpOrganizationId: Number(org), erpUserId: userId, erpRole });
+    await stopSchedulesOf(companyId, userId, (c) => access.capabilities.includes(c), actor);
     await audit(companyId, actor, "USER_ROLE_CHANGE", String(userId), { role: erpRole, customRole: custom?.name ?? null }, {
       role: target.role,
     });
@@ -216,6 +219,7 @@ export async function updateUser(
 
   if (input.isActive !== undefined) {
     await erp(token, `/users/${org}/update/${userId}`, { method: "PUT", body: { isActive: input.isActive } });
+    if (!input.isActive) await stopSchedulesOf(companyId, userId, () => false, actor);
     await audit(companyId, actor, input.isActive ? "USER_REACTIVATE" : "USER_DEACTIVATE", String(userId), { isActive: input.isActive });
   }
 }
@@ -225,6 +229,7 @@ export async function removeUser(companyId: string, token: string, userId: numbe
   await erp(token, `/organizations/${org}/users/${userId}`, { method: "DELETE" });
   await prisma.userRoleAssignment.deleteMany({ where: { companyId, erpUserId: userId } });
   clearAccessCache();
+  await stopSchedulesOf(companyId, userId, () => false, actor);
   await audit(companyId, actor, "USER_REMOVE", String(userId), { removedFromOrganization: org });
 }
 

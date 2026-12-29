@@ -13,6 +13,7 @@ import { ageingReport as apAgeing, withholdingReport } from "../ap/ap.service";
 import { ageingReport as arAgeing } from "../ar/ar.service";
 import { parseRecipients, senderFor } from "../ar/customer-email.service";
 import { writeAudit } from "../audit/audit.service";
+import { notify } from "../notifications/notification.service";
 import { queueEmail, registerSender } from "../notifications/outbound-email.service";
 import { vatReport } from "../tax/tax.service";
 import { getStatements, getTrialBalance } from "./books.service";
@@ -181,7 +182,7 @@ export async function updateSchedule(companyId: string, id: string, input: Sched
   // Never sends again for a date that already went out, nor for dates missed while it was off.
   const from = new Date(Math.max(today().getTime(), before.previousDate ? before.previousDate.getTime() + DAY : 0));
   const done = firstFrom(data, from);
-  const row = await prisma.reportSchedule.update({ where: { id }, data: { ...data, occurrences: done, nextDate: occurrence(data.startDate, data.interval, data.every, done) } });
+  const row = await prisma.reportSchedule.update({ where: { id }, data: { ...data, createdByErpUserId: actor.erpUserId, occurrences: done, nextDate: occurrence(data.startDate, data.interval, data.every, done) } });
   await log(companyId, actor, "UPDATE", id, brief(before), brief(row));
   return row;
 }
@@ -194,6 +195,22 @@ export async function deleteSchedule(companyId: string, id: string, actor: Actor
   await prisma.outboundEmail.updateMany({ where: { companyId, kind: "REPORT", entityId: id, status: { in: ["PENDING", "FAILED"] } }, data: { status: "CANCELLED" } });
   await log(companyId, actor, "DELETE", id, brief(row), null);
   return { deleted: true };
+}
+
+/**
+ * Stops the schedules a person set up that they may no longer see, after their access changed here. Someone with
+ * access can save a stopped schedule again, and it is then theirs.
+ */
+export async function stopSchedulesOf(companyId: string, erpUserId: number, can: Can, actor: Actor) {
+  const rows = await prisma.reportSchedule.findMany({ where: { companyId, createdByErpUserId: erpUserId, isActive: true } });
+  for (const row of rows.filter((r) => !can(reportOf(r.report)?.needs ?? "report:view"))) {
+    await inTransaction(async () => {
+      const stopped = await prisma.reportSchedule.update({ where: { id: row.id }, data: { isActive: false } });
+      await prisma.outboundEmail.updateMany({ where: { companyId, kind: "REPORT", entityId: row.id, status: { in: ["PENDING", "FAILED"] } }, data: { status: "CANCELLED" } });
+      await log(companyId, actor, "UPDATE", row.id, brief(row), brief(stopped));
+      await notify({ companyId, title: `${row.name} is no longer emailed`, body: "The person who scheduled it can't open this report any more. To send it again, open Scheduled reports, edit it and turn it on.", severity: "WARNING", entityType: "ReportSchedule", entityId: row.id });
+    });
+  }
 }
 
 const queue = (row: ReportSchedule, on: Date, actor: Actor) => {
