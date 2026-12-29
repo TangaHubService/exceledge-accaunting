@@ -22,7 +22,7 @@ import {
 import { Link, navigate, useLocation } from "../../lib/router";
 import { useResource, useSession } from "../../lib/session";
 import { readLocal } from "../../lib/txn";
-import type { ApBill, ArInvoiceList } from "../../lib/types";
+import type { DocumentTotals } from "../../lib/types";
 
 const pct = (n: number | null | undefined) => (n === null || n === undefined ? "—" : `${amount(n * 100, 1)}%`);
 const ratio = (n: number | null | undefined) => (n === null || n === undefined ? "—" : amount(n, 2));
@@ -39,48 +39,28 @@ function usePeriodMonths(period: PeriodKey) {
   }, [period]);
 }
 
-function topBy<T>(rows: T[], name: (r: T) => string, value: (r: T) => number, limit = 3) {
-  const out = new Map<string, number>();
-  for (const r of rows) out.set(name(r), (out.get(name(r)) ?? 0) + value(r));
-  return [...out.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, limit);
+/** Totals come from the server: adding up a list here would miss whatever the list leaves out. */
+function useDocumentTotals(path: string | null) {
+  const totals = useResource<DocumentTotals>(path);
+  const { gross = 0, outstanding = 0, overdue = 0, top = [] } = totals.data ?? {};
+  return {
+    loading: totals.loading,
+    error: totals.error,
+    outstanding,
+    overdue,
+    rate: gross > 0 ? (gross - outstanding) / gross : null,
+    top: top.map((t) => [t.name, t.outstanding] as [string, number]),
+  };
 }
 
 function useReceivables(enabled: boolean) {
   const { can } = useSession();
-  const list = useResource<ArInvoiceList>(enabled && can("ar:view") ? "/api/v1/ar/invoices?status=ALL&pageSize=500" : null);
-  return useMemo(() => {
-    const rows = list.data?.rows ?? [];
-    const today = isoDay();
-    const gross = rows.reduce((s, r) => s + r.gross, 0);
-    const outstanding = rows.reduce((s, r) => s + r.outstanding, 0);
-    return {
-      loading: list.loading,
-      error: list.error,
-      outstanding,
-      overdue: rows.filter((r) => r.outstanding > 0 && r.dueDate.slice(0, 10) < today).reduce((s, r) => s + r.outstanding, 0),
-      rate: gross > 0 ? (gross - outstanding) / gross : null,
-      top: topBy(rows, (r) => r.customerName, (r) => r.outstanding),
-    };
-  }, [list.data, list.error, list.loading]);
+  return useDocumentTotals(enabled && can("ar:view") ? "/api/v1/ar/invoices/totals" : null);
 }
 
 function usePayables(enabled: boolean) {
   const { can } = useSession();
-  const list = useResource<ApBill[]>(enabled && can("ap:view") ? "/api/v1/ap/bills" : null);
-  return useMemo(() => {
-    const rows = list.data ?? [];
-    const today = isoDay();
-    const gross = rows.reduce((s, r) => s + r.gross, 0);
-    const outstanding = rows.reduce((s, r) => s + r.outstanding, 0);
-    return {
-      loading: list.loading,
-      error: list.error,
-      outstanding,
-      overdue: rows.filter((r) => r.outstanding > 0 && r.dueDate.slice(0, 10) < today).reduce((s, r) => s + r.outstanding, 0),
-      rate: gross > 0 ? (gross - outstanding) / gross : null,
-      top: topBy(rows, (r) => r.supplierName, (r) => r.outstanding),
-    };
-  }, [list.data, list.error, list.loading]);
+  return useDocumentTotals(enabled && can("ap:view") ? "/api/v1/ap/bills/totals" : null);
 }
 
 /* ── Dashboards (183) ───────────────────────────────────── */

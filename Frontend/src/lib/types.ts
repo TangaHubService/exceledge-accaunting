@@ -426,6 +426,9 @@ export type ArInvoiceList = {
   totals: { gross: number; outstanding: number };
 };
 
+/** Posted bills or invoices added up by the server, in the company's currency. */
+export type DocumentTotals = { gross: number; outstanding: number; overdue: number; top: Array<{ id: string; name: string; outstanding: number }> };
+
 export type ArInvoiceDetail = {
   id: string;
   invoiceNumber: string;

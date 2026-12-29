@@ -1,4 +1,5 @@
 import { documentLocation } from "../../lib/dimensions";
+import { documentTotals } from "../../lib/document-totals";
 import { Router } from "express";
 import { z } from "zod";
 import {
@@ -463,6 +464,11 @@ arRouter.get("/invoices", async (req: AuthedRequest, res) => {
   } catch (e) {
     res.status(400).json({ success: false, error: (e as Error).message });
   }
+});
+
+/** Before `/invoices/:id`, which would otherwise read "totals" as an invoice. */
+arRouter.get("/invoices/totals", async (req: AuthedRequest, res) => {
+  res.json({ success: true, data: await documentTotals(req.companyId!, "invoices") });
 });
 
 arRouter.get("/invoices/:id", async (req: AuthedRequest, res) => {
