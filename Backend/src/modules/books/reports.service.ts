@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { money4, naturalBalance, type BookAccountType } from "@exceledge/accounting-domain";
 import { prisma } from "../../lib/prisma";
 
-export type Dims = { costCentre?: string; project?: string; branchId?: string };
+export type Dims = { costCentre?: string; project?: string; branchId?: string; /** Every id the location is posted under */ branchKeys?: string[] };
 type Sums = Map<string, { debit: number; credit: number }>;
 type AccountInfo = { id: string; code: string; name: string; type: BookAccountType; reportingGroup: string | null; parentId: string | null; isCashAccount?: boolean };
 export type Classification = "CURRENT" | "NON_CURRENT";
@@ -16,7 +16,7 @@ export function dimWhere(dims: Dims = {}): Prisma.GlEntryWhereInput {
   return {
     ...(dims.costCentre ? { costCentre: dims.costCentre } : {}),
     ...(dims.project ? { project: dims.project } : {}),
-    ...(dims.branchId ? { branchId: dims.branchId } : {}),
+    ...(dims.branchId ? { branchId: { in: dims.branchKeys ?? [dims.branchId] } } : {}),
   };
 }
 
@@ -266,6 +266,20 @@ async function notesFor(companyId: string, from: Date, to: Date, sections: Array
   return { basis, policies, items };
 }
 
+/**
+ * VAT is settled with RRA as one net amount, so the balance sheet shows input and output VAT together, on the side the
+ * net falls. Both accounts keep their own line, so each still opens its ledger; the smaller one shows as a deduction.
+ */
+export function netVatLines(assets: StatementLine[], liabilities: StatementLine[], inputId?: string | null, outputId?: string | null) {
+  const input = assets.find((l) => inputId && l.accountId === inputId);
+  const output = liabilities.find((l) => outputId && l.accountId === outputId);
+  if (!input || !output) return;
+  const net = input.amount - output.amount || input.comparative - output.comparative;
+  const [from, to, moved, beside] = net > 0 ? [liabilities, assets, output, input] : [assets, liabilities, input, output];
+  from.splice(from.indexOf(moved), 1);
+  to.splice(to.indexOf(beside) + 1, 0, { ...moved, amount: money4(-moved.amount), comparative: money4(-moved.comparative), classification: beside.classification });
+}
+
 export type StatementOptions = { from?: Date; to?: Date; compareFrom?: Date; compareTo?: Date };
 
 /**
@@ -300,6 +314,8 @@ export async function periodStatements(companyId: string, opts: StatementOptions
 
   const assets = lines(accounts, cur.atEnd, prev.atEnd, ["ASSET"], true);
   const liabilities = lines(accounts, cur.atEnd, prev.atEnd, ["LIABILITY"], true);
+  const defaults = await prisma.defaultPostingAccounts.findUnique({ where: { companyId }, select: { retainedEarningsId: true, inputTaxReceivableId: true, outputTaxPayableId: true } });
+  netVatLines(assets, liabilities, defaults?.inputTaxReceivableId, defaults?.outputTaxPayableId);
   const equity = lines(accounts, cur.atEnd, prev.atEnd, ["EQUITY"]);
   if (Math.abs(cur.priorYearsUnclosed) > 0.0001 || Math.abs(prev.priorYearsUnclosed) > 0.0001) {
     equity.push({ code: "RE-UNCLOSED", name: "Prior years' profit not yet closed", amount: cur.priorYearsUnclosed, comparative: prev.priorYearsUnclosed });
@@ -312,8 +328,7 @@ export async function periodStatements(companyId: string, opts: StatementOptions
   const nonCurrentAssets = split(assets, "NON_CURRENT");
   const currentLiabilities = split(liabilities, "CURRENT");
   const nonCurrentLiabilities = split(liabilities, "NON_CURRENT");
-  const retained = await prisma.defaultPostingAccounts.findUnique({ where: { companyId }, select: { retainedEarningsId: true } });
-  const retainedId = retained?.retainedEarningsId ?? [...accounts.values()].find((a) => a.code === "3100")?.id;
+  const retainedId = defaults?.retainedEarningsId ?? [...accounts.values()].find((a) => a.code === "3100")?.id;
   const positionTotals = (key: "amount" | "comparative") => {
     const totalAssets = totalOf(assets, key);
     const totalLiabilities = totalOf(liabilities, key);
@@ -376,6 +391,63 @@ export async function periodStatements(companyId: string, opts: StatementOptions
       ratios: ratios(incomeTotals("comparative"), prevPosition),
     },
   };
+}
+
+const PNL_SECTIONS: Array<{ title: string; types: BookAccountType[] }> = [
+  { title: "Income", types: ["INCOME"] },
+  { title: "Cost of sales", types: ["COST_OF_SALES"] },
+  { title: "Expenses", types: ["EXPENSE"] },
+  { title: "Other income", types: ["OTHER_INCOME"] },
+  { title: "Other expenses", types: ["OTHER_EXPENSE"] },
+];
+
+/**
+ * Profit and loss with a column per class, location or project, plus "Not specified" and a total that equals the
+ * ordinary profit and loss for the same dates.
+ */
+export async function profitByDimension(companyId: string, kind: "costCentre" | "project" | "branchId", range: { from?: Date; to?: Date } = {}) {
+  const to = range.to ?? endOfDay(new Date());
+  const from = range.from ?? (await financialYearFor(companyId, to)).start;
+  if (from > to) throw new Error("from must be on or before to");
+  const names = new Map<string, string>();
+  const alias = new Map<string, string>();
+  if (kind === "branchId") {
+    for (const b of await prisma.companyBranch.findMany({ where: { companyId } })) {
+      names.set(b.id, b.name ?? b.code ?? b.externalErpBranchId);
+      // ERP postings carry the ERP's id for the same branch.
+      alias.set(b.externalErpBranchId, b.id);
+    }
+  } else for (const d of await prisma.dimension.findMany({ where: { companyId, kind: kind === "project" ? "PROJECT" : "COST_CENTRE" } })) names.set(d.code, d.name);
+
+  const accounts = await accountsOf(companyId);
+  const grouped = await prisma.glEntry.groupBy({
+    by: ["accountId", kind],
+    where: { companyId, transactionDate: { gte: from, lte: to }, account: { type: { in: PNL } }, ...notClosing },
+    _sum: { debit: true, credit: true },
+  });
+  const cells = new Map<string, Map<string, number>>();
+  const keys = new Set<string>();
+  for (const g of grouped) {
+    const account = accounts.get(g.accountId);
+    if (!account) continue;
+    const raw = (g as Record<string, unknown>)[kind] as string | null;
+    const key = raw ? (alias.get(raw) ?? raw) : "";
+    const row = cells.get(g.accountId) ?? new Map<string, number>();
+    row.set(key, money4((row.get(key) ?? 0) + naturalBalance(account.type, Number(g._sum.debit ?? 0), Number(g._sum.credit ?? 0))));
+    cells.set(g.accountId, row);
+    keys.add(key);
+  }
+  const columns = [...keys].sort((a, b) => (a === "" ? 1 : b === "" ? -1 : (names.get(a) ?? a).localeCompare(names.get(b) ?? b))).map((key) => ({ key, name: key ? (names.get(key) ?? key) : "Not specified" }));
+  const sections = PNL_SECTIONS.map((s) => {
+    const rows = [...accounts.values()]
+      .filter((a) => s.types.includes(a.type) && cells.has(a.id))
+      .sort((a, b) => a.code.localeCompare(b.code))
+      .map((a) => ({ accountId: a.id, code: a.code, name: a.name, amounts: columns.map((c) => cells.get(a.id)!.get(c.key) ?? 0) }))
+      .filter((r) => r.amounts.some((n) => Math.abs(n) > 0.0001));
+    return { title: s.title, rows, totals: columns.map((_, i) => money4(rows.reduce((t, r) => t + r.amounts[i], 0))) };
+  });
+  const profit = columns.map((_, i) => money4(sections.reduce((t, s) => t + (s.title === "Income" || s.title === "Other income" ? 1 : -1) * s.totals[i], 0)));
+  return { from, to, columns, sections, profit };
 }
 
 export type TrialBalanceColumnsRow = {

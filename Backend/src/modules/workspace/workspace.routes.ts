@@ -1,10 +1,13 @@
 import { Router } from "express";
 import { z } from "zod";
-import { actorOf, handle, isoDay } from "../../lib/http";
+import { actorOf, handle, HttpError, isoDay, sendError } from "../../lib/http";
 import { type AuthedRequest, authenticateErpJwt, can, requireCapability, resolveCompany } from "../../middleware/auth";
 import { backupStatus } from "../platform/backup.service";
 import { nextNumbers } from "../commercial/commercial.service";
+import { exportFormat, sendReport } from "../../lib/report-export";
+import { parsePage } from "../../lib/pagination";
 import * as fields from "./custom-fields.service";
+import * as lists from "./lists.service";
 import * as projects from "./projects.service";
 import * as team from "./team.service";
 import { listTransactions } from "./transactions.service";
@@ -21,8 +24,9 @@ projectsRouter.use(authenticateErpJwt, requireCapability("project:view"), resolv
 const manageProjects = requireCapability("project:manage");
 
 projectsRouter.get("/", handle((req) => projects.listProjects(req.companyId!)));
+projectsRouter.get("/figures", handle((req) => projects.allProjectFigures(req.companyId!, can(req, "team:manage"))));
 projectsRouter.get("/:id", handle((req) => projects.getProject(req.companyId!, req.params.id)));
-projectsRouter.get("/:id/financials", handle((req) => projects.projectFinancials(req.companyId!, req.params.id)));
+projectsRouter.get("/:id/financials", handle((req) => projects.projectFinancials(req.companyId!, req.params.id, can(req, "team:manage"))));
 projectsRouter.put("/:id", manageProjects, handle((req) => projects.saveProject(req.companyId!, req.params.id, projects.projectBody.parse(req.body), actorOf(req))));
 projectsRouter.delete("/:id", manageProjects, handle((req) => projects.deleteProject(req.companyId!, req.params.id, actorOf(req))));
 projectsRouter.post("/:id/links", manageProjects, handle((req) => projects.linkTransactions(req.companyId!, req.params.id, projects.linkBody.parse(req.body).links, actorOf(req))));
@@ -46,18 +50,23 @@ const canSeePrivate = (req: AuthedRequest) => can(req, "team:manage");
 teamRouter.get("/employees", handle((req) => team.listEmployees(req.companyId!, canSeePrivate(req))));
 teamRouter.get("/employees/:id", handle((req) => team.getEmployee(req.companyId!, req.params.id, canSeePrivate(req))));
 teamRouter.put("/employees/:id", manageTeam, handle((req) => team.saveEmployee(req.companyId!, req.params.id, team.employeeBody.parse(req.body), actorOf(req))));
+teamRouter.put("/employees/:id/cost", manageTeam, handle((req) => team.setEmployeeCost(req.companyId!, req.params.id, team.employeeCostBody.parse(req.body), actorOf(req))));
 teamRouter.delete("/employees/:id", manageTeam, handle((req) => team.deleteEmployee(req.companyId!, req.params.id, actorOf(req))));
 
 teamRouter.get(
   "/time",
   handle((req) => {
     const q = z.object({ from: isoDay.optional(), to: isoDay.optional() }).parse({ from: str(req.query.from), to: str(req.query.to) });
-    return team.listTime(req.companyId!, { ...q, employeeId: str(req.query.employeeId), projectId: str(req.query.projectId) });
+    const status = z.enum(["unbilled", "billed", "nonbillable"]).optional().parse(str(req.query.status));
+    return team.listTime(req.companyId!, { ...q, status, employeeId: str(req.query.employeeId), supplierId: str(req.query.supplierId), customerId: str(req.query.customerId), projectId: str(req.query.projectId) });
   }),
 );
+teamRouter.get("/time/:id", handle((req) => team.getTime(req.companyId!, req.params.id)));
 teamRouter.post("/time", handle((req) => team.createTime(req.companyId!, team.timeBody.parse(req.body), actorOf(req)), 201));
 teamRouter.post("/time/weekly", handle((req) => team.createWeekly(req.companyId!, team.weeklyBody.parse(req.body), actorOf(req)), 201));
-teamRouter.delete("/time/:id", manageTeam, handle((req) => team.deleteTime(req.companyId!, req.params.id, actorOf(req))));
+// The person who entered the time, or a team manager, may change or delete it until it is billed.
+teamRouter.put("/time/:id", handle((req) => team.updateTime(req.companyId!, req.params.id, team.timeBody.parse(req.body), actorOf(req))));
+teamRouter.delete("/time/:id", handle((req) => team.deleteTime(req.companyId!, req.params.id, actorOf(req))));
 
 /* ── Workspace: the whole-company transaction list and saved screen state ─────── */
 
@@ -87,6 +96,32 @@ workspaceRouter.get(
       .object({ from: isoDay.optional(), to: isoDay.optional(), page: z.coerce.number().int().min(1).optional(), pageSize: z.coerce.number().int().min(1).max(2000).optional() })
       .parse({ from: str(req.query.from), to: str(req.query.to), page: str(req.query.page), pageSize: str(req.query.pageSize) });
     return listTransactions(req.companyId!, { ...q, kind: str(req.query.kind), projectId: str(req.query.projectId), q: str(req.query.q) });
+  }),
+);
+
+/* ── Lists behind the menu, search, menu counts and the company switcher ──────── */
+
+workspaceRouter.get("/lists/:list", async (req: AuthedRequest, res) => {
+  try {
+    const needs = lists.listDef(req.params.list).needs;
+    if (!can(req, needs)) throw new HttpError(403, `Missing capability: ${needs}`);
+    const query = lists.listQuery.parse(Object.fromEntries(Object.keys(lists.listQuery.shape).map((k) => [k, str(req.query[k])])));
+    const format = exportFormat(req.query.format);
+    if (format) return await sendReport(res, await lists.exportList(req.companyId!, req.params.list, query), format);
+    res.json({ success: true, data: await lists.readList(req.companyId!, req.params.list, query, parsePage(req.query)) });
+  } catch (e) {
+    sendError(res, e);
+  }
+});
+workspaceRouter.get("/search", handle((req) => lists.search(req.companyId!, (str(req.query.q) ?? "").slice(0, 200), (c) => can(req, c))));
+workspaceRouter.get("/getting-started", handle((req) => lists.gettingStarted(req.companyId!)));
+workspaceRouter.get("/menu-counts", handle((req) => lists.menuCounts(req.companyId!, (c) => can(req, c))));
+workspaceRouter.get(
+  "/companies",
+  handle((req) => {
+    const user = req.erpUser;
+    const ids = [...(user?.organizationIds ?? []), ...(Array.isArray(user?.organizationId) ? user.organizationId : [user?.organizationId]), user?.activeOrganizationId];
+    return lists.myCompanies(req.companyId!, [...new Set(ids.filter((id): id is number => typeof id === "number"))]);
   }),
 );
 

@@ -6,7 +6,7 @@ import { ITEM_TYPE_LABEL, ItemFormDrawer } from "../components/items/ItemFormDra
 import { Select } from "../components/Select";
 import { Badge, EmptyState, ErrorState, Menu, PageHeader, Pagination } from "../components/ui";
 import { useCompany } from "../lib/company";
-import { amount, plural } from "../lib/format";
+import { amount, isoDay, plural } from "../lib/format";
 import { toQuery, usePagedResource } from "../lib/pagination";
 import { navigate, setQueryParam, useLocation } from "../lib/router";
 import { useSession } from "../lib/session";
@@ -28,15 +28,15 @@ const SORTS = [
 
 /**
  * Products and services list on the QuickBooks model: stock cards, type tabs, server-side search, filters,
- * sort and pagination, bulk status changes and CSV import/export. Stock quantities come from the ERP.
+ * sort and pagination, bulk status changes and CSV import/export.
  */
-export function ProductsServices() {
+export function ProductsServices({ lowStock = false }: { lowStock?: boolean }) {
   const { can, api, download } = useSession();
   const { toast, confirm } = useFeedback();
-  const { currency } = useCompany();
+  const { currency, ownsStock } = useCompany();
   const { query } = useLocation();
   const type = (query.get("type") ?? "") as TypeTab;
-  const stock = (query.get("stock") ?? "") as "" | "low" | "out";
+  const stock = (query.get("stock") ?? (lowStock ? "low" : "")) as "" | "low" | "out";
   const status = (query.get("status") as StatusFilter) || "active";
   const category = query.get("category") ?? "";
   const source = query.get("source") ?? "";
@@ -44,6 +44,10 @@ export function ProductsServices() {
   const [search, setSearch] = useState(query.get("q") ?? "");
   const [debounced, setDebounced] = useState(search.trim());
   const [editing, setEditing] = useState<{ id?: string; copyOf?: string } | null>(query.get("new") === "1" ? {} : null);
+  const askedNew = query.get("new") === "1";
+  useEffect(() => {
+    if (askedNew) setEditing({});
+  }, [askedNew]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
 
@@ -100,7 +104,7 @@ export function ProductsServices() {
 
   async function exportCsv() {
     try {
-      await download(`/api/v1/inventory/items/export.csv${toQuery({ ...params })}`, `products-and-services-${new Date().toISOString().slice(0, 10)}.csv`);
+      await download(`/api/v1/inventory/items/export.csv${toQuery({ ...params })}`, `products-and-services-${isoDay()}.csv`);
     } catch (e) {
       toast((e as Error).message, { error: true });
     }
@@ -152,7 +156,7 @@ export function ProductsServices() {
       className: "hide-md",
       render: (r) => {
         const c = r.type === "INVENTORY" ? r.averageCost : r.purchaseCost;
-        return c != null ? <span title={r.type === "INVENTORY" ? "Average cost from the ERP" : undefined}>{amount(c, c % 1 ? 2 : 0)}</span> : dash;
+        return c != null ? <span title={r.type === "INVENTORY" ? "Average cost of what is in stock" : undefined}>{amount(c, c % 1 ? 2 : 0)}</span> : dash;
       },
     },
     {
@@ -167,6 +171,7 @@ export function ProductsServices() {
             <span className={tone}>{amount(r.quantity)}</span>
             {r.stockStatus === "OUT" && <span className="sub text-negative">Out of stock</span>}
             {r.stockStatus === "LOW" && <span className="sub ps-low">Low · reorder at {amount(r.reorderPoint ?? 0)}</span>}
+            {r.onOrder ? <span className="sub">{amount(r.onOrder)} on order</span> : null}
           </>
         );
       },
@@ -211,6 +216,7 @@ export function ProductsServices() {
     ["SERVICE", "Services", counts?.service],
     ["NON_INVENTORY", "Non-stock", counts?.nonInventory],
     ["INVENTORY", "Stock", counts?.inventory],
+    ["BUNDLE", "Bundles", counts?.bundle],
   ];
   const filtered = Boolean(debounced || type || stock || category || source || status !== "active");
 
@@ -253,7 +259,7 @@ export function ProductsServices() {
             <span className="ps-card-label">Out of stock</span>
           </span>
         </button>
-        <p className="ps-cards-note small muted">Stock items and their quantities come from the ERP. Set a reorder point on an item to see it here when it runs low.</p>
+        <p className="ps-cards-note small muted">{ownsStock ? "Bills add to stock and invoices take from it." : "Stock items and their quantities come from the ERP."} Set a reorder point on an item to see it here when it runs low.</p>
       </div>
 
       <div className="tabs cust-tabs" role="tablist" aria-label="Item type">
@@ -365,7 +371,7 @@ export function ProductsServices() {
               ) : (
                 <EmptyState
                   title="No products or services yet"
-                  body="Add the services and goods you sell and buy, so their prices, accounts and tax fill in on invoices and bills. Stock items appear here automatically from the ERP."
+                  body={`Add the services and goods you sell and buy, so their prices, accounts and tax fill in on invoices and bills.${ownsStock ? "" : " Stock items appear here automatically from the ERP."}`}
                   action={
                     manage ? (
                       <span style={{ display: "inline-flex", gap: 8 }}>

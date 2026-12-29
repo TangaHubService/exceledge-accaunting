@@ -917,7 +917,7 @@
   .ee-style-editor-body { grid-template-columns: 1fr; }
 }
 
-/* Lists directory — mockups #57/#58 */
+/* Lists directory */
 .lists-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -981,7 +981,7 @@
   .lists-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* Custom fields — mockups #66/#67 */
+/* Custom fields */
 .ee-custom-fields {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1038,7 +1038,7 @@
   .ee-custom-fields { grid-template-columns: 1fr; }
 }
 
-/* Banking rules — mockups #69/#70 */
+/* Banking rules */
 .ee-rules-table-wrap { margin-top: 8px; overflow: auto; }
 .ee-rules-table {
   width: 100%;

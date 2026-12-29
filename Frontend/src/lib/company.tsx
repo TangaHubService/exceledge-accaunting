@@ -11,6 +11,8 @@ type Company = {
   dashboard?: SetupDashboard;
   snapshot?: SetupSnapshot;
   activated: boolean;
+  /** This app keeps the stock; otherwise the ERP does. */
+  ownsStock: boolean;
   accounts: Account[];
   /** Accounts that hold cash: flagged as cash, or mapped as a default cash/bank/mobile money account. */
   cashAccounts: Account[];
@@ -46,6 +48,7 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
       dashboard: dashboard.data,
       snapshot: snap,
       activated: dashboard.data?.activationStatus === "ACTIVATED",
+      ownsStock: snap?.inventory?.stockOwner === "ACCOUNTING",
       accounts,
       cashAccounts: accounts.filter((a) => a.isCashAccount || cashIds.has(a.id)),
       reload: () => {

@@ -4,7 +4,8 @@ import { useFeedback } from "../components/feedback";
 import { Footer, FormError, useSubmit } from "../components/forms";
 import { Select } from "../components/Select";
 import { Badge, Drawer, EmptyState, Field, Loadable, PageHeader, type Tone } from "../components/ui";
-import { amount, dateTime, humanize, plural } from "../lib/format";
+import { amount, dateTime, humanize, isoDay, plural } from "../lib/format";
+import { useUserNames } from "../lib/people";
 import { Link, setQueryParam, useLocation } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 
@@ -188,6 +189,7 @@ function Anomalies() {
 }
 
 function AnomalyCase({ flag, onClose, onChanged }: { flag: Anomaly; onClose: () => void; onChanged: (updated: Anomaly | null) => void }) {
+  const who = useUserNames();
   const { can, api } = useSession();
   const { toast } = useFeedback();
   const [note, setNote] = useState("");
@@ -241,7 +243,7 @@ function AnomalyCase({ flag, onClose, onChanged }: { flag: Anomaly; onClose: () 
       {flag.resolution && (
         <div className="notice info" style={{ marginBottom: 12 }}>
           {humanize(flag.status)} {flag.decidedAt && dateTime(flag.decidedAt)}
-          {flag.decidedByErpUserId && ` by user #${flag.decidedByErpUserId}`}: {flag.resolution}
+          {flag.decidedByErpUserId && ` by ${who(flag.decidedByErpUserId)}`}: {flag.resolution}
         </div>
       )}
       <h3 className="section-title" style={{ margin: "16px 0 8px" }}>
@@ -254,7 +256,7 @@ function AnomalyCase({ flag, onClose, onChanged }: { flag: Anomaly; onClose: () 
           {flag.notes.map((n) => (
             <li key={n.id} style={{ marginBottom: 8 }}>
               <span className="sub">
-                {dateTime(n.createdAt)} · User #{n.erpUserId}
+                {dateTime(n.createdAt)} · {who(n.erpUserId)}
               </span>
               {n.note}
             </li>
@@ -293,6 +295,7 @@ type Template = { id: string; name: string; stepsJson: string[]; isActive: boole
 const INSTANCE_TONE: Record<string, Tone> = { IN_PROGRESS: "warning", COMPLETED: "positive" };
 
 function Workflows() {
+  const who = useUserNames();
   const { can, api } = useSession();
   const { toast } = useFeedback();
   const act = useAct();
@@ -366,7 +369,7 @@ function Workflows() {
                                 {done ? "All steps complete" : `Waiting for: ${steps[i.stepIndex] ?? `Step ${i.stepIndex + 1}`}`}
                                 {last && (
                                   <span className="sub">
-                                    Last: {last.stepName} by user #{last.erpUserId}
+                                    Last: {last.stepName} by {who(last.erpUserId)}
                                     {last.erpRole ? ` (${humanize(last.erpRole)})` : ""}, {dateTime(last.createdAt)}
                                   </span>
                                 )}
@@ -675,6 +678,7 @@ type Verification = { valid: boolean; signatureIntact: boolean | null; contentUn
 type AccountingDocument = { id: string; entityType: string; entityId: string; fileName: string; note: string | null; contentText: string | null; createdByErpUserId: number | null; createdAt: string };
 
 function Records() {
+  const who = useUserNames();
   const { can, api } = useSession();
   const { toast } = useFeedback();
   const [entityType, setEntityType] = useState("Journal");
@@ -756,7 +760,7 @@ function Records() {
                       <td className="nowrap">
                         {dateTime(sig.signedAt)}
                         <span className="sub">
-                          User #{sig.signerErpUserId}
+                          {who(sig.signerErpUserId)}
                           {sig.signerErpRole && ` · ${humanize(sig.signerErpRole)}`}
                           {sig.approvalRequestId && " · on approval"}
                         </span>
@@ -805,7 +809,7 @@ function Records() {
                         </td>
                         <td className="nowrap">
                           {dateTime(d.createdAt)}
-                          {d.createdByErpUserId && <span className="sub">User #{d.createdByErpUserId}</span>}
+                          {d.createdByErpUserId && <span className="sub">{who(d.createdByErpUserId)}</span>}
                         </td>
                       </tr>
                     ))}
@@ -989,7 +993,7 @@ function Esg() {
 function EsgForm({ row, onClose, onSaved }: { row?: EsgRow; onClose: () => void; onSaved: () => void }) {
   const { api } = useSession();
   const [f, setF] = useState({
-    period: row?.period ?? new Date().toISOString().slice(0, 7),
+    period: row?.period ?? isoDay().slice(0, 7),
     code: row?.code ?? "",
     name: row?.name ?? "",
     value: row ? String(row.value) : "",

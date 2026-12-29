@@ -97,8 +97,8 @@ describe("Wave C budgets (C6)", () => {
     const make = (line: Record<string, unknown>) => call("post", "/budgets", admin, { name: "Bad", financialYearId: yearId, lines: [{ accountId: acc.expense, amount: 10, periodSequence: 1, ...line }] });
     const unknownCc = await make({ costCentre: "NOPE" });
     expect(unknownCc.status).toBe(400);
-    expect(unknownCc.body.error).toMatch(/Cost centre NOPE is not an active cost centre/);
-    expect((await make({ costCentre: "OLD" })).body.error).toMatch(/Cost centre OLD is not an active cost centre/);
+    expect(unknownCc.body.error).toMatch(/Class NOPE is not an active class/);
+    expect((await make({ costCentre: "OLD" })).body.error).toMatch(/Class OLD is not an active class/);
     expect((await make({ project: "P-NONE" })).body.error).toMatch(/Project P-NONE is not an active project/);
     expect((await make({ branchId: "no-such-branch" })).body.error).toMatch(/not a branch of this company/);
     expect((await make({ accountId: acc.cash })).body.error).toMatch(/not an income or expense account/);
@@ -269,7 +269,7 @@ describe("Wave C budgets (C6)", () => {
     expect(over.body.error).toMatch(/would exceed the active budget Operating budget 2026: 6100 .* budget 1200, spent 1650 \(450 over\)/);
     const overCc = await spend(10, "OPS");
     expect(overCc.status).toBe(400);
-    expect(overCc.body.error).toMatch(/cost centre OPS: budget 300, spent 410/);
+    expect(overCc.body.error).toMatch(/class OPS: budget 300, spent 410/);
     expect(await prisma.journal.count({ where: { companyId } })).toBe(journalsBefore);
     expect((await prisma.account.findUniqueOrThrow({ where: { id: acc.expense } })).currentBalance).toEqual(balanceBefore);
 

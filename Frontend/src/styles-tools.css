@@ -1,9 +1,9 @@
 /* ==========================================================================
-   PRIMARY RIBBONS - TOOLS MOCKUPS STYLES (71 - 85)
+   PRIMARY RIBBONS - TOOLS STYLES
    ========================================================================== */
 
 /* --------------------------------------------------------------------------
-   MOCKUP 71: WORKFLOW AUTOMATION
+   WORKFLOW AUTOMATION
    -------------------------------------------------------------------------- */
 .ee-tools-page {
   max-width: 1320px;
@@ -335,7 +335,7 @@
 }
 
 /* --------------------------------------------------------------------------
-   MOCKUP 72 & 73: IMPORT DATA CATALOG (27 TILES)
+   IMPORT DATA CATALOG (27 TILES)
    -------------------------------------------------------------------------- */
 .ee-import-header {
   display: flex;
@@ -438,7 +438,7 @@
 }
 
 /* --------------------------------------------------------------------------
-   MOCKUP 74 & 75: EXPORT WORKSPACE
+   EXPORT WORKSPACE
    -------------------------------------------------------------------------- */
 .ee-export-workspace {
   max-width: 1100px;
@@ -599,13 +599,8 @@
 }
 
 /* --------------------------------------------------------------------------
-   MOCKUP 76 & 77: RECONCILE WORKSPACE
+   RECONCILE WORKSPACE
    -------------------------------------------------------------------------- */
-.ee-reconcile-split-layout {
-  display: block;
-  width: 100%;
-  min-height: calc(100vh - 70px);
-}
 
 .ee-subnav-sidebar {
   width: 240px;
@@ -668,97 +663,7 @@
   padding-left: 33px;
 }
 
-.ee-reconcile-main {
-  flex: 1;
-  padding: 20px 32px 64px;
-  background-color: #f8fafc;
-}
-
-.ee-reconcile-hero-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  padding: 48px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
-  margin-top: 16px;
-  min-height: 520px;
-}
-
-.ee-reconcile-hero-left {
-  max-width: 540px;
-}
-
-.ee-reconcile-hero-title {
-  font-size: var(--fs-5xl);
-  font-weight: 800;
-  color: #0c1c38;
-  line-height: 1.15;
-  margin: 0 0 16px;
-  letter-spacing: -0.03em;
-}
-
-.ee-reconcile-hero-sub {
-  font-size: var(--fs-lg);
-  color: #475569;
-  margin: 0 0 20px;
-}
-
-.ee-reconcile-hero-sub a {
-  color: #0052ff;
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.ee-reconcile-video-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  color: #0052ff;
-  font-size: var(--fs-md);
-  font-weight: 600;
-  text-decoration: none;
-  margin-bottom: 28px;
-}
-
-.ee-reconcile-video-link:hover {
-  text-decoration: underline;
-}
-
-.ee-reconcile-bullets {
-  list-style: none;
-  padding: 0;
-  margin: 0 0 36px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.ee-reconcile-bullet {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: var(--fs-lg);
-  font-weight: 500;
-  color: #1e293b;
-}
-
-.ee-reconcile-hero-right {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.ee-reconcile-hero-img {
-  max-width: 480px;
-  height: auto;
-  object-fit: contain;
-}
-
-/* Reconcile Setup Screen (Mockup 77) */
+/* Reconcile Setup Screen */
 .ee-recon-setup-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
@@ -827,246 +732,11 @@
 }
 
 /* --------------------------------------------------------------------------
-   MOCKUP 78, 79, 80, 81: BUDGETING & BUDGET EDITOR
+   BUDGETING & BUDGET EDITOR
    -------------------------------------------------------------------------- */
-.ee-budget-hero-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  padding: 48px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
-  margin-top: 16px;
-  min-height: 520px;
-}
-
-.ee-budget-hero-wrap {
-  padding: 16px 24px;
-  max-width: 1200px;
-  margin: 0 auto;
-}
-
-.ee-budget-breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: var(--fs-sm);
-  color: #64748b;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-  margin-bottom: 12px;
-}
-.ee-budget-bc-section { color: #94a3b8; font-weight: 600; }
-.ee-budget-bc-sep { color: #cbd5e1; }
-.ee-budget-bc-current { color: #0c1c38; font-weight: 700; }
-
-.ee-budget-hero-body {
-  flex: 1 1 58%;
-  min-width: 320px;
-  padding-right: 32px;
-}
-.ee-budget-hero-title {
-  font-size: var(--fs-5xl);
-  line-height: 1.15;
-  font-weight: 800;
-  color: #0c1c38;
-  margin: 0 0 14px;
-  letter-spacing: -1px;
-}
-.ee-budget-hero-sub {
-  font-size: var(--fs-md);
-  color: #475569;
-  margin: 0 0 18px;
-  line-height: 1.55;
-  max-width: 480px;
-}
-.ee-budget-hero-learn {
-  display: inline-block;
-  color: #2563eb;
-  font-weight: 600;
-  font-size: var(--fs-md);
-  text-decoration: none;
-  margin-bottom: 24px;
-}
-.ee-budget-hero-learn:hover { text-decoration: underline; }
-.ee-budget-hero-bullets {
-  list-style: none;
-  padding: 0;
-  margin: 0 0 28px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.ee-budget-hero-bullets li {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  font-size: var(--fs-md);
-  color: #334155;
-  line-height: 1.35;
-}
-.ee-budget-hero-bullets li svg { flex-shrink: 0; color: #16a34a; margin-top: 1px; }
-.ee-budget-hero-actions {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  margin-bottom: 12px;
-  flex-wrap: wrap;
-}
-.ee-budget-hero-import {
-  font-size: var(--fs-base);
-  color: #64748b;
-  margin: 0;
-}
-.ee-budget-hero-import-link {
-  background: none;
-  border: none;
-  color: #2563eb;
-  font-weight: 600;
-  padding: 0;
-  cursor: pointer;
-  font-size: var(--fs-base);
-}
-.ee-budget-hero-import-link:hover { text-decoration: underline; }
-
-.ee-budget-hero-illustration {
-  flex: 1 1 42%;
-  min-width: 280px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.ee-budget-hero-img-wrap {
-  position: relative;
-  width: 100%;
-  max-width: 340px;
-}
-.ee-budget-hero-img-wrap img {
-  width: 100%;
-  height: auto;
-  display: block;
-  border-radius: 10px;
-}
-.ee-budget-hero-svg {
-  width: 100%;
-  height: auto;
-  display: block;
-}
-
-.ee-budget-editor-wrap {
-  width: 100%;
-  padding: 8px 16px 80px;
-}
-
-.ee-budget-top-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 16px;
-}
-
-.ee-budget-title-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.ee-budget-title-input {
-  font-size: var(--fs-3xl);
-  font-weight: 700;
-  color: #0c1c38;
-  border: none;
-  background: transparent;
-  outline: none;
-}
-
-.ee-budget-filters-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  margin-bottom: 16px;
-  gap: 16px;
-}
-
-.ee-budget-matrix-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--fs-base);
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-}
-
-.ee-budget-matrix-table th,
-.ee-budget-matrix-table td {
-  border: 1px solid #e2e8f0;
-  padding: 8px 10px;
-  line-height: 1.4;
-  vertical-align: middle;
-}
-
-.ee-budget-matrix-table th {
-  background: #f8fafc;
-  font-weight: 600;
-  color: #334155;
-  text-align: center;
-  white-space: normal;
-  overflow-wrap: break-word;
-}
-
-.ee-budget-matrix-table td:first-child {
-  white-space: normal;
-  word-break: normal;
-  overflow-wrap: break-word;
-  min-width: 200px;
-}
-
-.ee-budget-matrix-table td.matrix-cell {
-  white-space: nowrap;
-}
-
-.ee-budget-cell-input {
-  width: 90px;
-  height: 30px;
-  border: 1px solid #cbd5e1;
-  border-radius: 4px;
-  padding: 0 6px;
-  font-size: var(--fs-base);
-  text-align: right;
-  outline: none;
-  color: #0c1c38;
-}
-
-.ee-budget-cell-input:focus {
-  border-color: #0052ff;
-  box-shadow: 0 0 0 2px rgba(0, 82, 255, 0.15);
-}
-
-.ee-budget-setup-option-card {
-  border: 2px solid #0052ff;
-  background-color: #f8faff;
-  border-radius: 10px;
-  padding: 20px;
-  width: 240px;
-  position: relative;
-  cursor: pointer;
-  text-align: center;
-}
-
-.ee-budget-setup-option-card .check-circle {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  color: #0052ff;
-}
 
 /* --------------------------------------------------------------------------
-   MOCKUP 82: AUDIT LOG
+   AUDIT LOG
    -------------------------------------------------------------------------- */
 .ee-audit-toolbar {
   display: flex;
@@ -1112,7 +782,7 @@
 }
 
 /* --------------------------------------------------------------------------
-   MOCKUP 83 & 84: BACKUP & RESTORE
+   BACKUP & RESTORE
    -------------------------------------------------------------------------- */
 .ee-backup-status-badge {
   display: inline-flex;
@@ -1171,7 +841,7 @@
 }
 
 /* --------------------------------------------------------------------------
-   MOCKUP 85: SCREEN SHARING PROMPT MODAL
+   SCREEN SHARING PROMPT MODAL
    -------------------------------------------------------------------------- */
 .ee-screen-share-overlay {
   position: fixed;
@@ -1262,8 +932,6 @@
 .ee-custom-wf-btn,
 .ee-audit-action-btn,
 .ee-manual-backup-btn,
-.ee-budget-filters-bar button,
-.ee-budget-top-bar button,
 .ee-export-bottom-bar button,
 .ee-recon-setup-card button,
 .ee-screen-share-actions button,

@@ -1,3 +1,4 @@
+import { documentLocation } from "../../lib/dimensions";
 import { Router } from "express";
 import { z } from "zod";
 import {
@@ -41,8 +42,9 @@ const invoiceExtrasBody = {
   shipDate: z.string().nullish(),
   tags: z.array(z.string().max(30)).max(10).optional(),
   deliveryStatus: z.enum(["PRINT_LATER", "SEND_LATER", "NONE"]).optional(),
+  ...documentLocation,
 };
-const invoiceLines = z.array(documentLines.element.extend({ recognitionMonths: z.number().int().min(1).max(120).nullish(), recognitionStart: z.string().nullish() })).min(1).max(200);
+const invoiceLines = z.array(documentLines.element.extend({ recognitionMonths: z.number().int().min(1).max(120).nullish(), recognitionStart: z.string().nullish(), billableLineId: z.string().nullish(), timeActivityId: z.string().nullish() })).min(1).max(200);
 
 const customerType = z.enum([
   "CASH",
@@ -499,9 +501,10 @@ arRouter.delete("/applications/:kind/:id", requireCapability("ar:manage"), async
 
 arRouter.get("/invoices/:id/pdf", async (req: AuthedRequest, res) => {
   try {
-    sendPdf(res, await print.invoicePdf(req.companyId!, req.params.id));
-    // Printed, so it leaves the "print later" list.
+    const pdf = await print.invoicePdf(req.companyId!, req.params.id);
+    // Printed, so it leaves the "print later" list. Saved before replying, so a list refreshed on the reply is right.
     await prisma.arInvoice.updateMany({ where: { id: req.params.id, companyId: req.companyId!, deliveryStatus: "PRINT_LATER" }, data: { deliveryStatus: "PRINTED" } });
+    sendPdf(res, pdf);
   } catch (e) {
     res.status(404).json({ success: false, error: (e as Error).message });
   }
@@ -559,6 +562,7 @@ arRouter.post("/receipts", requireCapability("ar:manage"), async (req: AuthedReq
         description: z.string().optional(),
         allowOverpayment: z.boolean().optional(),
         financialAccountId: z.string().optional(),
+        holdForDeposit: z.boolean().optional(),
         allocations: z.array(z.object({ invoiceId: z.string(), amount: z.number().positive() })).optional(),
       })
       .parse(req.body);
@@ -591,6 +595,8 @@ arRouter.post("/credit-notes", requireCapability("ar:manage"), async (req: Authe
         currency: z.string().length(3).optional(),
         exchangeRate: z.number().positive().optional(),
         lines: documentLines.optional(),
+        returnItems: z.boolean().optional(),
+        ...documentLocation,
       })
       .parse(req.body);
     res.status(201).json({ success: true, data: await inTransaction(() => ar.createCreditNote(req.companyId!, body, actor(req))) });
@@ -602,7 +608,7 @@ arRouter.post("/credit-notes", requireCapability("ar:manage"), async (req: Authe
 arRouter.put("/invoices/:id", requireCapability("ar:manage"), async (req: AuthedRequest, res) => {
   try {
     const body = z
-      .object({ invoiceDate: isoDay, dueDate: isoDay.optional(), description: z.string().trim().max(1000).optional(), lines: documentLines, updatedAt: z.string().optional(), creditOverride: z.boolean().optional() })
+      .object({ invoiceDate: isoDay, dueDate: isoDay.optional(), description: z.string().trim().max(1000).optional(), lines: z.array(documentLines.element.extend({ billableLineId: z.string().nullish(), timeActivityId: z.string().nullish() })).min(1).max(200), ...documentLocation, updatedAt: z.string().optional(), creditOverride: z.boolean().optional() })
       .parse(req.body);
     res.json({ success: true, data: await inTransaction(() => ar.editInvoice(req.companyId!, req.params.id, body, actor(req, body.creditOverride))) });
   } catch (e) {
@@ -635,8 +641,10 @@ arRouter.post("/sales-receipts", requireCapability("ar:manage"), async (req: Aut
         customerId: z.string().min(1),
         date: isoDay,
         lines: documentLines,
+        ...documentLocation,
         method: payMethod.optional(),
         financialAccountId: z.string().optional(),
+        holdForDeposit: z.boolean().optional(),
         reference: z.string().trim().max(120).optional(),
         description: z.string().trim().max(500).optional(),
       })
@@ -644,6 +652,14 @@ arRouter.post("/sales-receipts", requireCapability("ar:manage"), async (req: Aut
     res.status(201).json({ success: true, data: await inTransaction(() => ar.createSalesReceipt(req.companyId!, body, actor(req))) });
   } catch (e) {
     res.status(notFoundStatus(e)).json({ success: false, error: zodMessage(e) });
+  }
+});
+
+arRouter.get("/refunds/:id", async (req: AuthedRequest, res) => {
+  try {
+    res.json({ success: true, data: await ar.getRefund(req.companyId!, req.params.id) });
+  } catch (e) {
+    res.status(404).json({ success: false, error: zodMessage(e) });
   }
 });
 
@@ -659,6 +675,8 @@ arRouter.post("/refunds", requireCapability("ar:manage"), async (req: AuthedRequ
         description: z.string().trim().max(500).optional(),
         reason: z.string().trim().max(300).optional(),
         lines: documentLines.optional(),
+        returnItems: z.boolean().optional(),
+        ...documentLocation,
         sources: z
           .array(z.object({ source: z.enum(["CREDIT_NOTE", "PAYMENT"]), sourceId: z.string().min(1), amount: z.number().positive() }))
           .max(100)

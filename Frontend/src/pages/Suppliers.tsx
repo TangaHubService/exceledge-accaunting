@@ -7,7 +7,7 @@ import { Select } from "../components/Select";
 import { SUPPLIER_TYPES, SupplierFormDrawer } from "../components/suppliers/SupplierFormDrawer";
 import { Badge, EmptyState, ErrorState, Menu, PageHeader, Pagination } from "../components/ui";
 import { useCompany } from "../lib/company";
-import { amount, date, humanize, plural, toNumber } from "../lib/format";
+import { amount, date, humanize, isoDay, plural, toNumber } from "../lib/format";
 import { toQuery, usePagedResource } from "../lib/pagination";
 import { navigate, setQueryParam, useLocation } from "../lib/router";
 import { useSession } from "../lib/session";
@@ -50,6 +50,10 @@ export function Suppliers() {
   const [search, setSearch] = useState(query.get("q") ?? "");
   const [debounced, setDebounced] = useState(search.trim());
   const [creating, setCreating] = useState(query.get("new") === "1");
+  const askedNew = query.get("new") === "1";
+  useEffect(() => {
+    if (askedNew) setCreating(true);
+  }, [askedNew]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
 
@@ -131,7 +135,7 @@ export function Suppliers() {
 
   async function exportCsv() {
     try {
-      await download(`/api/v1/ap/suppliers/export.csv${toQuery({ ...params })}`, `suppliers-${new Date().toISOString().slice(0, 10)}.csv`);
+      await download(`/api/v1/ap/suppliers/export.csv${toQuery({ ...params })}`, `suppliers-${isoDay()}.csv`);
     } catch (e) {
       toast((e as Error).message, { error: true });
     }
@@ -306,8 +310,7 @@ export function Suppliers() {
         active={balance === "overdue" ? "overdue" : balance === "owing" ? "notDue" : null}
         onSelect={(seg) => {
           if (seg === "paid30") return navigate("/supplier-payments");
-          // Purchase orders have no list page yet; they appear on each supplier's profile.
-          if (seg === "unbilled") return;
+          if (seg === "unbilled") return navigate("/purchases/orders");
           const next = seg === "overdue" ? "overdue" : "owing";
           setQueryParam("balance", balance === next ? null : next);
         }}

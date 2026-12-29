@@ -1,5 +1,5 @@
-import { Camera } from "lucide-react";
-import { COUNTRY_OPTIONS, type EmployeeDraft, GENDER_OPTIONS } from "../../lib/team-dummy";
+import { COUNTRIES } from "../../lib/countries";
+import { type EmployeeDraft, GENDER_OPTIONS } from "../../lib/employees";
 import { Select } from "../Select";
 import { Field } from "../ui";
 
@@ -23,12 +23,6 @@ export function EmployeePersonalStep({
   return (
     <div className="ee-team-step">
       <h3 className="ee-team-step-title">Personal information</h3>
-      <div className="ee-team-photo">
-        <button type="button" className="ee-team-photo-btn" aria-label="Upload photo">
-          <Camera size={22} strokeWidth={1.5} />
-          <span>Upload photo</span>
-        </button>
-      </div>
 
       <div className="ee-cust-grid ee-cust-grid-2">
         <Field label="First name" required error={errors.firstName}>
@@ -99,7 +93,7 @@ export function EmployeePersonalStep({
             value={draft.country}
             onChange={(v) => set("country", v)}
             searchable
-            options={COUNTRY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+            options={[...Object.entries(COUNTRIES).map(([value, label]) => ({ value, label })), { value: "other", label: "Other" }]}
             aria-label="Country"
           />
         </Field>

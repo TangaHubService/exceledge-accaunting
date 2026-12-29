@@ -110,7 +110,7 @@ export function InventoryValuationReport() {
               </div>
             )}
             <div className="report-foot">
-              <span>Values come from Excel Edge stock movements costed by Accounting. Unit cost is value divided by quantity.</span>
+              <span>Unit cost is value divided by quantity.</span>
               <span>Printed {date(new Date())}</span>
             </div>
           </div>
@@ -141,7 +141,7 @@ export function CostOfSalesReport() {
               </div>
             </div>
             {r.lines.length === 0 ? (
-              <EmptyState title="No sales in this period" body="Cost of goods sold appears here once Excel Edge sales are recorded." />
+              <EmptyState title="No sales in this period" body="Cost of goods sold appears here once goods are sold." />
             ) : (
               <div style={{ overflowX: "auto" }}>
                 <table className="table">

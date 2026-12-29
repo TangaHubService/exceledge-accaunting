@@ -1,4 +1,4 @@
-import { Download, Upload } from "lucide-react";
+import { Camera, Download, ScanText, Upload } from "lucide-react";
 import { type ChangeEvent, useRef, useState } from "react";
 import { useFeedback } from "../components/feedback";
 import { Drawer, EmptyState, Field, Loadable, PageHeader } from "../components/ui";
@@ -6,7 +6,10 @@ import { dateTime, isoDay } from "../lib/format";
 import { Link } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 
-type Item = { id: string; note: string | null; createdAt: string; files: Array<{ id: string; fileName: string; stored: boolean }> };
+import type { AiStatus } from "./settings/AiSettings";
+
+type Reading = { payeeName: string | null; sellerTin: string | null; expenseDate: string | null; net: number | null; tax: number | null; description: string | null; categoryId: string | null; notes: string[] };
+type Item = { reading: Reading | null; id: string; note: string | null; createdAt: string; files: Array<{ id: string; fileName: string; stored: boolean }> };
 type Bank = { id: string; name: string; isActive: boolean };
 
 export function ReceiptInbox() {
@@ -16,6 +19,7 @@ export function ReceiptInbox() {
   const [busy, setBusy] = useState(false);
   const [using, setUsing] = useState<Item | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
   const manage = can("expense:manage");
   const problem = (e: unknown) => toast((e as Error).message, { error: true });
 
@@ -63,12 +67,14 @@ export function ReceiptInbox() {
     <>
       <PageHeader
         title="Receipts"
-        description="Upload receipts now and turn each one into a draft expense. Details are typed in; nothing is read from the picture."
+        description="Upload receipts now and turn each one into a draft expense."
         back={{ to: "/expenses", label: "Expenses" }}
         actions={manage ? (
           <>
             <input ref={input} type="file" hidden multiple accept=".pdf,.png,.jpg,.jpeg,.webp" onChange={(e) => void upload(e)} />
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => input.current?.click()}><Upload size={16} aria-hidden="true" /> {busy ? "Uploading…" : "Upload receipts"}</button>
+            <input ref={camera} type="file" hidden accept="image/*" capture="environment" onChange={(e) => void upload(e)} />
+            <button type="button" className="btn btn-primary touch-only" disabled={busy} onClick={() => camera.current?.click()}><Camera size={16} aria-hidden="true" /> {busy ? "Uploading…" : "Take a photo"}</button>
+            <button type="button" className="btn btn-primary with-camera" disabled={busy} onClick={() => input.current?.click()}><Upload size={16} aria-hidden="true" /> {busy ? "Uploading…" : "Upload receipts"}</button>
           </>
         ) : undefined}
       />
@@ -108,10 +114,29 @@ function UseReceipt({ item, onClose, onDone }: { item: Item; onClose: () => void
   const { toast } = useFeedback();
   const categories = useResource<Array<{ id: string; name: string; isActive: boolean }>>("/api/v1/expenses/categories");
   const banks = useResource<Bank[]>(can("bank:view") ? "/api/v1/banking/accounts" : null);
-  const [f, setF] = useState({ expenseDate: isoDay(), categoryId: "", payeeName: "", description: "", net: "", tax: "", financialAccountId: "" });
+  const ai = useResource<AiStatus>("/api/v1/assistant/status");
+  const [reading, setReading] = useState<Reading | null>(item.reading);
+  const [looking, setLooking] = useState(false);
+  const blank = { expenseDate: isoDay(), categoryId: "", payeeName: "", description: "", net: "", tax: "", financialAccountId: "" };
+  /** What was read replaces only the boxes it has an answer for. */
+  const filled = (v: typeof blank, r: Reading | null) => (r ? { ...v, expenseDate: r.expenseDate ?? v.expenseDate, categoryId: r.categoryId ?? v.categoryId, payeeName: r.payeeName ?? v.payeeName, description: r.description ?? v.description, net: r.net != null ? String(r.net) : v.net, tax: r.tax != null ? String(r.tax) : r.net != null ? "" : v.tax } : v);
+  const [f, setF] = useState(() => filled(blank, item.reading));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<typeof f>) => setF((v) => ({ ...v, ...patch }));
+  async function read() {
+    setLooking(true);
+    setError("");
+    try {
+      const r = await api<Reading>(`/api/v1/expenses/inbox/${item.id}/read`, { method: "POST", body: "{}" });
+      setReading(r);
+      setF((v) => filled(v, r));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLooking(false);
+    }
+  }
   async function save() {
     if (!f.categoryId || !(Number(f.net) > 0)) return setError("Choose a category and enter the amount");
     setBusy(true);
@@ -127,6 +152,12 @@ function UseReceipt({ item, onClose, onDone }: { item: Item; onClose: () => void
   return (
     <Drawer title="Create expense" subtitle={item.files[0]?.fileName ?? item.note} onClose={onClose} footer={<><button type="button" className="btn" onClick={onClose}>Cancel</button><button type="button" className="btn btn-primary" disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : "Create draft"}</button></>}>
       {error && <p className="text-negative" role="alert">{error}</p>}
+      {ai.data?.available && ai.data.receiptReading && item.files.some((x) => x.stored) && (
+        <p><button type="button" className="btn" disabled={looking} onClick={() => void read()}><ScanText size={16} aria-hidden="true" /> {looking ? "Reading the receipt…" : reading ? "Read it again" : "Read the receipt"}</button></p>
+      )}
+      {reading && (
+        <div className="notice info" role="status"><div><strong>Filled in from the receipt. Check every box before you save.</strong>{reading.sellerTin && <p>Seller's TIN: {reading.sellerTin}</p>}{reading.notes.map((n) => <p key={n}>{n}</p>)}</div></div>
+      )}
       <div className="form-grid">
         <Field label="Date" required><input className="input" type="date" value={f.expenseDate} onChange={(e) => set({ expenseDate: e.target.value })} /></Field>
         <Field label="Category" required><select className="input" value={f.categoryId} onChange={(e) => set({ categoryId: e.target.value })}><option value="">Choose</option>{(categories.data ?? []).filter((c) => c.isActive !== false).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>

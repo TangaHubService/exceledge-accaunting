@@ -37,19 +37,29 @@ export function drCr(value: number | string | null | undefined): string {
 }
 
 const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: TIME_ZONE });
-const dateTimeFormat = new Intl.DateTimeFormat("en-GB", {
-  day: "2-digit",
-  month: "short",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: TIME_ZONE,
-});
+const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: TIME_ZONE });
+
+/** How dates are written, chosen by the company in Advanced settings. */
+export const DATE_STYLES = ["29 Dec 2026", "29/12/2026", "12/29/2026", "2026-12-29"] as const;
+type DateStyle = (typeof DATE_STYLES)[number];
+let dateStyle: DateStyle = DATE_STYLES[0];
+export function setDateStyle(style: string): DateStyle {
+  dateStyle = (DATE_STYLES as readonly string[]).includes(style) ? (style as DateStyle) : DATE_STYLES[0];
+  return dateStyle;
+}
+const isoIn = (zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });
+const localIso = isoIn(TIME_ZONE);
+const utcIso = isoIn("UTC");
+function styled(d: Date, words: Intl.DateTimeFormat, iso: Intl.DateTimeFormat) {
+  if (dateStyle === "29 Dec 2026") return words.format(d);
+  const [y, m, day] = iso.format(d).split("-");
+  return dateStyle === "29/12/2026" ? `${day}/${m}/${y}` : dateStyle === "12/29/2026" ? `${m}/${day}/${y}` : `${y}-${m}-${day}`;
+}
 
 export function date(value: string | Date | null | undefined): string {
   if (!value) return "—";
   const d = typeof value === "string" ? new Date(value) : value;
-  return Number.isNaN(d.getTime()) ? "—" : dateFormat.format(d);
+  return Number.isNaN(d.getTime()) ? "—" : styled(d, dateFormat, localIso);
 }
 
 const calendarFormat = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
@@ -58,13 +68,13 @@ const calendarFormat = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month:
 export function calendarDate(value: string | Date | null | undefined): string {
   if (!value) return "—";
   const d = typeof value === "string" ? new Date(value) : value;
-  return Number.isNaN(d.getTime()) ? "—" : calendarFormat.format(d);
+  return Number.isNaN(d.getTime()) ? "—" : styled(d, calendarFormat, utcIso);
 }
 
 export function dateTime(value: string | Date | null | undefined): string {
   if (!value) return "—";
   const d = typeof value === "string" ? new Date(value) : value;
-  return Number.isNaN(d.getTime()) ? "—" : dateTimeFormat.format(d);
+  return Number.isNaN(d.getTime()) ? "—" : `${styled(d, dateFormat, localIso)}, ${timeFormat.format(d)}`;
 }
 
 /** yyyy-mm-dd in Kigali time, for date inputs and API payloads. */

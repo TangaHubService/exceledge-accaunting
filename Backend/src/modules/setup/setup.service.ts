@@ -22,7 +22,9 @@ import type {
 } from "@prisma/client";
 import { Prisma as PrismaNs } from "@prisma/client";
 import { assertFunctionalDocument, functionalCurrencyOf, nextNumber } from "../../lib/documents";
-import { inTransaction, prisma } from "../../lib/prisma";
+import { logoFromDataUrl } from "../../lib/jpeg";
+import { ensureTaxSettings } from "../tax/tax.service";
+import { inTransaction, lockForTransaction, prisma } from "../../lib/prisma";
 import { writeAudit } from "../audit/audit.service";
 import { ensureDefaultAutomation } from "../books/books.service";
 import { createAndPostJournal, openStartedPeriods } from "../journals/journal.service";
@@ -299,11 +301,39 @@ export async function upsertCompanyProfile(
     entityType: "CompanyProfile",
     entityId: after.id,
     sectionKey: "COMPANY_PROFILE",
-    beforeJson: before,
-    afterJson: after,
+    beforeJson: before && { ...before, logoUrl: undefined },
+    afterJson: { ...after, logoUrl: undefined },
     ...actor.meta,
   });
   return after;
+}
+
+/** The logo printed on this company's documents. The trail records that it changed, not the picture. */
+export async function saveLogo(companyId: string, logo: string | null, actor: { erpUserId: number; erpRole?: string; meta?: { ipAddress?: string; userAgent?: string } }) {
+  if (logo !== null) logoFromDataUrl(logo);
+  return inTransaction(async () => {
+    const row = await prisma.companyProfile.upsert({ where: { companyId }, create: { companyId, logoUrl: logo }, update: { logoUrl: logo } });
+    await writeAudit({ companyId, erpUserId: actor.erpUserId, erpRole: actor.erpRole, action: "UPDATE", entityType: "CompanyProfile", entityId: row.id, sectionKey: "COMPANY_PROFILE", afterJson: { logo: logo ? "changed" : "removed" }, ...actor.meta });
+    return { logoUrl: row.logoUrl };
+  });
+}
+
+/**
+ * First visit of a business that signed up from this app: its name and contacts, and stock kept here rather than in
+ * the ERP. A company whose setup has begun keeps what it has, so repeating this changes nothing.
+ */
+export async function startCompany(companyId: string, profile: { registeredName: string; businessEmail?: string; telephone?: string; registeredAddress?: string }, actor: SetupActor) {
+  return inTransaction(async () => {
+    await lockForTransaction(`start-company:${companyId}`);
+    const [known, stock] = await Promise.all([prisma.companyProfile.findUnique({ where: { companyId } }), prisma.inventoryAccountingSettings.findUnique({ where: { companyId } })]);
+    if (known?.registeredName) return { started: false };
+    await upsertCompanyProfile(companyId, { companyId, ...profile, country: "RW" }, actor);
+    await prisma.company.update({ where: { id: companyId }, data: { name: profile.registeredName } });
+    if (!stock) await upsertInventorySettings(companyId, { stockOwner: "ACCOUNTING", valuationMethod: "WEIGHTED_AVERAGE" }, actor);
+    // Chosen for them, so it still needs a look; it can change until stock is recorded.
+    if (!stock) await setSectionStatus(companyId, "INVENTORY_SETTINGS", "REQUIRES_REVIEW", actor.erpUserId);
+    return { started: true };
+  });
 }
 
 export async function upsertBusinessInfo(
@@ -543,12 +573,15 @@ export async function upsertInventorySettings(
 ) {
   await ensureDefaultAccountMappings(companyId);
   const defaults = await prisma.defaultPostingAccounts.findUniqueOrThrow({ where: { companyId } });
+  const before = await prisma.inventoryAccountingSettings.findUnique({ where: { companyId } });
+  // A setting left out keeps its value.
   const payload = {
-    valuationMethod: data.valuationMethod,
-    automaticCogsPosting: data.automaticCogsPosting ?? true,
-    negativeInventoryPolicy: data.negativeInventoryPolicy ?? "PREVENT",
-    adjustmentRequiresApproval: data.adjustmentRequiresApproval ?? true,
-    stockCountRequiresApproval: data.stockCountRequiresApproval ?? true,
+    valuationMethod: data.valuationMethod ?? before?.valuationMethod,
+    stockOwner: data.stockOwner ?? before?.stockOwner ?? "ERP",
+    automaticCogsPosting: data.automaticCogsPosting ?? before?.automaticCogsPosting ?? true,
+    negativeInventoryPolicy: data.negativeInventoryPolicy ?? before?.negativeInventoryPolicy ?? "PREVENT",
+    adjustmentRequiresApproval: data.adjustmentRequiresApproval ?? before?.adjustmentRequiresApproval ?? true,
+    stockCountRequiresApproval: data.stockCountRequiresApproval ?? before?.stockCountRequiresApproval ?? true,
     inventoryAssetAccountId: data.inventoryAssetAccountId ?? defaults.inventoryAssetId,
     costOfSalesAccountId: data.costOfSalesAccountId ?? defaults.costOfSalesId,
     adjustmentAccountId: data.adjustmentAccountId ?? defaults.inventoryAdjustmentId,
@@ -558,15 +591,21 @@ export async function upsertInventorySettings(
     grniAccountId: data.grniAccountId ?? defaults.grniId,
     goodsInTransitAccountId: data.goodsInTransitAccountId ?? defaults.goodsInTransitId,
   };
-  const before = await prisma.inventoryAccountingSettings.findUnique({ where: { companyId } });
-  if (payload.valuationMethod && before?.valuationMethod && payload.valuationMethod !== before.valuationMethod && (await isActivated(companyId))) {
-    throw new Error("The inventory valuation method cannot change after accounting is activated");
+  const hasStock = Boolean(await prisma.inventoryMovement.findFirst({ where: { companyId }, select: { id: true } }));
+  if (payload.stockOwner !== (before?.stockOwner ?? "ERP") && hasStock) {
+    throw new Error("Where stock is kept can't change once stock has been recorded");
+  }
+  if (payload.stockOwner === "ACCOUNTING" && payload.valuationMethod === "SPECIFIC_IDENTIFICATION") throw new Error("Stock kept in this app uses first in, first out or average cost");
+  if (payload.valuationMethod && before?.valuationMethod && payload.valuationMethod !== before.valuationMethod && hasStock && (await isActivated(companyId))) {
+    throw new Error("The inventory valuation method cannot change once stock has been recorded");
   }
   const after = await prisma.inventoryAccountingSettings.upsert({
     where: { companyId },
     create: { ...payload, companyId },
     update: payload,
   });
+  // The policy printed in the notes to the statements is the method really used.
+  if (after.valuationMethod !== before?.valuationMethod) await prisma.accountingPolicy.updateMany({ where: { companyId }, data: { inventoryValuationMethod: after.valuationMethod } });
   await setSectionStatus(companyId, "INVENTORY_SETTINGS", "COMPLETED", actor.erpUserId);
   await writeAudit({
     companyId,
@@ -850,14 +889,14 @@ async function openingItem(
     if (owed > 0) {
       await prisma.arInvoice.create({
         data: {
-          companyId, customerId: p.partyId, invoiceNumber: await nextNumber(companyId, "AR_INVOICE", "INV"), invoiceDate: date, dueDate: date, currency, net: owed, gross: owed,
+          companyId, customerId: p.partyId, invoiceNumber: await nextNumber(companyId, "AR_INVOICE", "INV", { date }), invoiceDate: date, dueDate: date, currency, net: owed, gross: owed,
           description, journalId, sourceModule: "AR", sourceDocumentType: "CustomerOpening", sourceDocumentId: p.partyId, createdByErpUserId: actor.erpUserId,
         },
       });
     } else {
       await prisma.arCreditNote.create({
         data: {
-          companyId, customerId: p.partyId, creditNoteNumber: await nextNumber(companyId, "AR_CREDIT_NOTE", "CN"), noteDate: date, reason: "Opening credit", currency, net: -owed, gross: -owed, unapplied: -owed,
+          companyId, customerId: p.partyId, creditNoteNumber: await nextNumber(companyId, "AR_CREDIT_NOTE", "CN", { date }), noteDate: date, reason: "Opening credit", currency, net: -owed, gross: -owed, unapplied: -owed,
           description, journalId, createdByErpUserId: actor.erpUserId,
         },
       });
@@ -865,14 +904,14 @@ async function openingItem(
   } else if (owed > 0) {
     await prisma.apBill.create({
       data: {
-        companyId, supplierId: p.partyId, billNumber: await nextNumber(companyId, "AP_BILL", "BILL"), billDate: date, dueDate: date, currency, net: owed, gross: owed,
+        companyId, supplierId: p.partyId, billNumber: await nextNumber(companyId, "AP_BILL", "BILL", { date }), billDate: date, dueDate: date, currency, net: owed, gross: owed,
         description, journalId, sourceModule: "AP", sourceDocumentType: "SupplierOpening", sourceDocumentId: p.partyId, createdByErpUserId: actor.erpUserId,
       },
     });
   } else {
     await prisma.apCreditNote.create({
       data: {
-        companyId, supplierId: p.partyId, creditNoteNumber: await nextNumber(companyId, "AP_CREDIT_NOTE", "SCN"), noteDate: date, reason: "Opening credit", currency, net: -owed, gross: -owed, unapplied: -owed,
+        companyId, supplierId: p.partyId, creditNoteNumber: await nextNumber(companyId, "AP_CREDIT_NOTE", "SCN", { date }), noteDate: date, reason: "Opening credit", currency, net: -owed, gross: -owed, unapplied: -owed,
         description, journalId, createdByErpUserId: actor.erpUserId,
       },
     });
@@ -1230,6 +1269,54 @@ export async function activateAccounting(
   return updated;
 }
 
+/**
+ * Fills in every part of the checklist nobody has started with the usual choices for a Rwandan business, approves
+ * them and activates. Parts already filled in are left alone. The person sees the choices before agreeing to them.
+ */
+export async function useRecommendedSetup(companyId: string, input: { taxIdentificationNumber: string; booksStart: string }, actor: SetupActor) {
+  return inTransaction(async () => {
+    await lockForTransaction(`recommended-setup:${companyId}`);
+    if (await isActivated(companyId)) throw new Error("Accounting is already active for this company");
+    const profile = await prisma.companyProfile.findUnique({ where: { companyId } });
+    if (!profile?.registeredName) throw new Error("Fill in the company profile first");
+    await upsertCompanyProfile(companyId, { companyId, taxIdentificationNumber: input.taxIdentificationNumber, country: profile.country ?? "RW" }, actor);
+    const sections = new Map((await prisma.setupSectionStatus.findMany({ where: { companyId } })).map((s) => [s.sectionKey as string, s.status as string]));
+    const fresh = (key: SetupSectionKey) => ["NOT_STARTED", undefined].includes(sections.get(key));
+
+    await completeDefaultAccounts(companyId, actor);
+    if (fresh("BUSINESS_ACCOUNTING_INFO")) await upsertBusinessInfo(companyId, { accountingBasis: "ACCRUAL", reportingFramework: "IFRS_SME" }, actor);
+    if (!(await prisma.financialYear.count({ where: { companyId } }))) {
+      const day = (d: Date) => d.toISOString().slice(0, 10);
+      const now = new Date();
+      let start = new Date(`${input.booksStart}T00:00:00Z`);
+      if (start > now) throw new Error("The books must start today or earlier");
+      if (start < new Date(Date.UTC(now.getUTCFullYear() - 5, 0, 1))) throw new Error("The books can start at most five years back");
+      // Up to the year that holds the next 60 days, so work doesn't stop on the first day of a new year.
+      const until = new Date(now.getTime() + 60 * 86_400_000);
+      while (start <= until) {
+        const next = new Date(Date.UTC(start.getUTCFullYear() + 1, start.getUTCMonth(), start.getUTCDate()));
+        const end = new Date(next.getTime() - 86_400_000);
+        const name = start.getUTCFullYear() === end.getUTCFullYear() ? `FY ${start.getUTCFullYear()}` : `FY ${start.getUTCFullYear()}/${String(end.getUTCFullYear()).slice(2)}`;
+        await createFinancialYearWithPeriods(companyId, { name, startDate: day(start), endDate: day(end), periodFrequency: "MONTHLY", isCurrent: start <= now && now < next }, actor);
+        start = next;
+      }
+    }
+    if (fresh("CURRENCY")) await upsertCurrency(companyId, { functionalCurrency: "RWF" }, actor);
+    const stock = await prisma.inventoryAccountingSettings.findUnique({ where: { companyId } });
+    if (fresh("ACCOUNTING_POLICIES")) await upsertPolicies(companyId, { inventoryValuationMethod: stock?.valuationMethod ?? "WEIGHTED_AVERAGE" }, actor);
+    if (fresh("LOCALIZATION")) await upsertLocalization(companyId, { countryOfRegistration: "RW", localizationPackage: "RW", taxAuthority: "RRA" }, actor);
+    await upsertInventorySettings(companyId, {}, actor);
+    if (fresh("PARTY_DEFAULTS")) await upsertPartyDefaults(companyId, {}, actor);
+    if (fresh("BANKING_PAYMENT")) await upsertBankingSettings(companyId, {}, actor);
+    if (fresh("TRANSACTION_NUMBERING")) await ensureNumberSequences(companyId, actor);
+    await ensureTaxSettings(companyId, actor);
+    // An owner working alone has nobody to approve their work; approvals can be switched on later.
+    if (fresh("APPROVAL_POSTING_CONTROLS")) await upsertApprovalControls(companyId, { approvalWorkflowEnabled: false, requireDifferentPoster: false, approvalLevels: 1, backdatedTransactionPolicy: "ALLOW" }, actor);
+    for (const key of ["FINANCIAL_YEAR_PERIODS", "CURRENCY", "ACCOUNTING_POLICIES"] as const) await approveSection(companyId, key, actor);
+    return activateAccounting(companyId, actor);
+  });
+}
+
 export async function getSectionSnapshot(companyId: string) {
   const [
     profile,
@@ -1272,6 +1359,8 @@ export async function getSectionSnapshot(companyId: string) {
     prisma.account.findMany({ where: { companyId }, orderBy: { code: "asc" } }),
   ]);
 
+  const hasStock = Boolean(await prisma.inventoryMovement.findFirst({ where: { companyId }, select: { id: true } }));
+
   return {
     profile,
     businessInfo,
@@ -1280,7 +1369,8 @@ export async function getSectionSnapshot(companyId: string) {
     policies,
     localization,
     defaults,
-    inventory,
+    // Once stock is recorded, where it is kept and how it is valued are fixed.
+    inventory: inventory && { ...inventory, hasStock },
     parties,
     banking,
     sequences,

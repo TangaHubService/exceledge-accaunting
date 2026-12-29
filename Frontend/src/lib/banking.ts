@@ -91,3 +91,11 @@ export function financialAccountOptions(accounts: FinancialAccount[], filter: (a
       .map((a) => ({ value: a.id, label: a.name, hint: amount(a.balance), group: ACCOUNT_KIND_LABELS[kind] })),
   );
 }
+
+/** Money received but not yet taken to the bank. */
+export const UNDEPOSITED = "UNDEPOSITED";
+
+/** Where a customer's payment can go: an account, or aside until it is banked with others. */
+export const depositOptions = (accounts: FinancialAccount[]): SelectOption[] => [{ value: UNDEPOSITED, label: "Undeposited funds", hint: "Bank it later" }, ...financialAccountOptions(accounts)];
+
+export type UndepositedReceipt = { id: string; number: string; date: string; customerName: string; method: string; reference: string | null; amount: number };

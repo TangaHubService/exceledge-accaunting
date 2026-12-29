@@ -1,16 +1,19 @@
 /**
  * Products and services (QuickBooks "Products and services" list).
  *
- * The ERP owns stock: INVENTORY items arrive from ERP inventory events (keyed by externalProductId) and their
- * name, SKU, category and unit are kept in step with the ERP. Services and non-stock items are created here.
+ * When the ERP keeps stock, INVENTORY items arrive from ERP inventory events (keyed by externalProductId) and their
+ * name, SKU, category and unit are kept in step with the ERP. When this app keeps stock, they are created here with
+ * their opening quantity. Services, non-stock items and bundles are always created here.
  * Prices, accounts, tax codes, the preferred supplier and the reorder point are maintained here for every item.
  */
 import { roundMoney } from "@exceledge/accounting-domain";
 import { type AccountType, type ItemType, Prisma, type TaxType } from "@prisma/client";
-import { type Actor, HttpError, notFound } from "../../lib/http";
+import { openingContraAccount } from "../../lib/documents";
+import { type Actor, HttpError, notFound, toDate } from "../../lib/http";
 import { type PageRequest, paginateArray } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
 import { writeAudit } from "../audit/audit.service";
+import { defaultLocationFor, inventoryConfig, postStockDocument } from "./inventory.service";
 
 const INCOME_TYPES: AccountType[] = ["INCOME", "OTHER_INCOME"];
 const EXPENSE_TYPES: AccountType[] = ["EXPENSE", "COST_OF_SALES", "OTHER_EXPENSE", "ASSET"];
@@ -35,8 +38,12 @@ export type ItemInput = {
   purchaseTaxCode?: string | null;
   preferredSupplierId?: string | null;
   reorderPoint?: number | null;
+  /** Bundles: what is sold together. */
+  components?: Array<{ itemId: string; quantity: number }>;
+  /** Stock items, on creation only: what is already on the shelf. */
+  opening?: { quantity: number; unitCost: number; date: string } | null;
 };
-export type ItemUpdate = Partial<ItemInput>;
+export type ItemUpdate = Partial<Omit<ItemInput, "opening">>;
 
 export type ItemListFilter = {
   q?: string;
@@ -151,16 +158,41 @@ function dataOf(input: ItemUpdate) {
 
 export async function createItem(companyId: string, input: ItemInput, actor: Actor) {
   const type = input.type ?? "SERVICE";
-  if (type === "INVENTORY") throw new Error("Stock items come from the ERP. Create services and non-stock items here.");
+  const { ownsStock } = await inventoryConfig(companyId);
+  if (type === "INVENTORY" && !ownsStock) throw new Error("Stock items come from the ERP. Create services and non-stock items here.");
+  if (type !== "INVENTORY" && input.opening) throw new Error("Only stock items have an opening quantity");
+  if (type !== "BUNDLE" && input.components?.length) throw new Error("Only bundles are made of other items");
   const name = input.name?.trim();
   if (!name) throw new Error("Name is required");
   await validate(companyId, type, input);
   await assertNoDuplicate(companyId, { name, sku: input.sku });
   const created = await prisma.inventoryItem.create({
-    data: { ...(dataOf({ ...input, name, reorderPoint: null }) as Prisma.InventoryItemUncheckedCreateInput), companyId, type, name },
+    data: { ...(dataOf({ ...input, name, reorderPoint: type === "INVENTORY" ? input.reorderPoint : null }) as Prisma.InventoryItemUncheckedCreateInput), companyId, type, name },
   });
+  if (type === "BUNDLE") await setComponents(companyId, created.id, input.components ?? []);
+  if (input.opening) {
+    await postStockDocument(
+      companyId,
+      { type: "ItemOpening", id: created.id, number: input.sku?.trim() || name.slice(0, 40), date: toDate(input.opening.date)!, description: `Opening stock of ${name}`, contraAccountId: (await openingContraAccount(companyId)) ?? undefined },
+      [{ sourceKey: `item-opening:${created.id}`, itemId: created.id, locationId: await defaultLocationFor(companyId, created.id), kind: "OPENING", quantity: input.opening.quantity, unitCost: input.opening.unitCost }],
+      actor,
+    );
+    if (input.purchaseCost == null) await prisma.inventoryItem.update({ where: { id: created.id }, data: { purchaseCost: input.opening.unitCost } });
+  }
   await audit(companyId, actor, "CREATE", created.id, undefined, { name, type });
   return getItem(companyId, created.id);
+}
+
+/** Replaces what a bundle is made of. A bundle holds goods and services, never another bundle. */
+async function setComponents(companyId: string, bundleId: string, components: NonNullable<ItemInput["components"]>) {
+  if (!components.length) throw new Error("Add at least one item to the bundle");
+  if (new Set(components.map((c) => c.itemId)).size !== components.length) throw new Error("Each item can be in a bundle once; change its quantity instead");
+  const items = await prisma.inventoryItem.findMany({ where: { companyId, id: { in: components.map((c) => c.itemId) } }, select: { id: true, name: true, type: true } });
+  if (items.length !== components.length) throw new Error("An item in the bundle does not exist");
+  const nested = items.find((i) => i.type === "BUNDLE");
+  if (nested) throw new Error(`${nested.name} is a bundle; a bundle can't contain another`);
+  await prisma.itemBundleComponent.deleteMany({ where: { bundleId } });
+  await prisma.itemBundleComponent.createMany({ data: components.map((c, position) => ({ bundleId, itemId: c.itemId, quantity: c.quantity, position })) });
 }
 
 export async function updateItem(companyId: string, id: string, input: ItemUpdate, actor: Actor) {
@@ -169,7 +201,8 @@ export async function updateItem(companyId: string, id: string, input: ItemUpdat
   const fromErp = Boolean(item.externalProductId);
 
   if (input.type !== undefined && input.type !== item.type) {
-    if (input.type === "INVENTORY" || item.type === "INVENTORY") throw new Error("Stock items are managed in the ERP; an item can't be switched to or from a stock item here.");
+    if (input.type === "INVENTORY" || item.type === "INVENTORY") throw new Error("An item can't be switched to or from a stock item; make it inactive and create a new one");
+    if (input.type === "BUNDLE" || item.type === "BUNDLE") throw new Error("An item can't be switched to or from a bundle");
   }
   if (fromErp) {
     for (const k of ERP_FIELDS) {
@@ -185,6 +218,15 @@ export async function updateItem(companyId: string, id: string, input: ItemUpdat
   const nameChanged = input.name !== undefined && input.name.trim().toLowerCase() !== item.name.toLowerCase();
   const skuChanged = input.sku !== undefined && (clean(input.sku)?.toLowerCase() ?? null) !== (item.sku?.toLowerCase() ?? null);
   if (nameChanged || skuChanged) await assertNoDuplicate(companyId, { name: nameChanged ? input.name : null, sku: skuChanged ? input.sku : null }, id);
+
+  if (input.isActive === false && item.isActive && type === "INVENTORY" && (await inventoryConfig(companyId)).ownsStock) {
+    const held = (await quantities(companyId, [id])).get(id)?.quantity ?? 0;
+    if (Math.abs(held) > 0.00005) throw new Error(`${item.name} still has ${held} in stock; bring it to zero with a stock adjustment first`);
+  }
+  if (input.components) {
+    if (type !== "BUNDLE") throw new Error("Only bundles are made of other items");
+    await setComponents(companyId, id, input.components);
+  }
 
   const data = dataOf(input);
   if (input.type !== undefined) data.type = input.type;
@@ -224,6 +266,17 @@ async function quantities(companyId: string, itemIds?: string[]) {
   return new Map(rows.map((r) => [r.itemId, { quantity: Number(r._sum.quantity ?? 0), value: Number(r._sum.value ?? 0) }]));
 }
 
+/** Still to arrive on open purchase orders. */
+async function onOrder(companyId: string, itemIds?: string[]) {
+  const lines = await prisma.commercialDocumentLine.findMany({
+    where: { itemId: itemIds ? { in: itemIds } : { not: null }, item: { type: "INVENTORY" }, document: { companyId, kind: "PURCHASE_ORDER", status: { in: ["OPEN", "PARTIALLY_RECEIVED"] } } },
+    select: { itemId: true, quantity: true, receivedQuantity: true },
+  });
+  const map = new Map<string, number>();
+  for (const l of lines) map.set(l.itemId!, (map.get(l.itemId!) ?? 0) + Math.max(0, Number(l.quantity) - Number(l.receivedQuantity)));
+  return map;
+}
+
 function stockStatus(type: ItemType, quantity: number, reorderPoint: number | null) {
   if (type !== "INVENTORY") return null;
   if (quantity <= 0) return "OUT" as const;
@@ -255,7 +308,7 @@ const LIST_SELECT = {
 
 type ListRow = Prisma.InventoryItemGetPayload<{ select: typeof LIST_SELECT }>;
 
-function serialize(i: ListRow, q: { quantity: number; value: number } | undefined) {
+function serialize(i: ListRow, q: { quantity: number; value: number } | undefined, ordered = 0) {
   const quantity = q?.quantity ?? 0;
   const reorderPoint = num(i.reorderPoint);
   return {
@@ -278,6 +331,7 @@ function serialize(i: ListRow, q: { quantity: number; value: number } | undefine
     preferredSupplier: i.preferredSupplier,
     reorderPoint,
     quantity: i.type === "INVENTORY" ? quantity : null,
+    onOrder: i.type === "INVENTORY" ? ordered : null,
     value: i.type === "INVENTORY" ? roundMoney(q?.value ?? 0) : null,
     averageCost: i.type === "INVENTORY" && quantity > 0 ? roundMoney((q?.value ?? 0) / quantity) : null,
     stockStatus: stockStatus(i.type, quantity, reorderPoint),
@@ -314,8 +368,8 @@ const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true })
 /** Filters and sorts in memory after one indexed query, so stock status (from balances) can filter and sort too. */
 async function filteredRows(companyId: string, f: ItemListFilter) {
   const items = await prisma.inventoryItem.findMany({ where: whereOf(companyId, f), select: LIST_SELECT, take: 20000 });
-  const qty = await quantities(companyId);
-  let rows = items.map((i) => serialize(i, qty.get(i.id)));
+  const [qty, ordered] = await Promise.all([quantities(companyId), onOrder(companyId)]);
+  let rows = items.map((i) => serialize(i, qty.get(i.id), ordered.get(i.id)));
   if (f.stock === "low") rows = rows.filter((r) => r.stockStatus === "LOW");
   if (f.stock === "out") rows = rows.filter((r) => r.stockStatus === "OUT");
   const dir = f.dir === "desc" ? -1 : 1;
@@ -359,11 +413,12 @@ async function itemCounts(companyId: string) {
   }
   const t = Object.fromEntries(byType.map((r) => [r.type, r._count._all])) as Partial<Record<ItemType, number>>;
   return {
-    active: (t.SERVICE ?? 0) + (t.NON_INVENTORY ?? 0) + (t.INVENTORY ?? 0),
+    active: (t.SERVICE ?? 0) + (t.NON_INVENTORY ?? 0) + (t.INVENTORY ?? 0) + (t.BUNDLE ?? 0),
     inactive,
     service: t.SERVICE ?? 0,
     nonInventory: t.NON_INVENTORY ?? 0,
     inventory: t.INVENTORY ?? 0,
+    bundle: t.BUNDLE ?? 0,
     lowStock: low,
     outOfStock: out,
   };
@@ -398,24 +453,25 @@ export async function itemPickerOptions(companyId: string) {
       expenseAccountId: true,
       purchaseTaxCode: true,
       balances: { select: { quantity: true } },
+      components: { orderBy: { position: "asc" }, select: { itemId: true, quantity: true } },
     },
     orderBy: { name: "asc" },
     take: 5000,
   });
-  // Quantity on hand is the ERP's, as last reported; sales forms only show it.
-  return rows.map(({ balances, ...r }) => ({ ...r, salesPrice: num(r.salesPrice), purchaseCost: num(r.purchaseCost), onHand: r.type === "INVENTORY" ? Math.round(balances.reduce((t, b) => t + Number(b.quantity), 0) * 10000) / 10000 : null }));
+  return rows.map(({ balances, components, ...r }) => ({ ...r, components: components.map((c) => ({ itemId: c.itemId, quantity: Number(c.quantity) })), salesPrice: num(r.salesPrice), purchaseCost: num(r.purchaseCost), onHand: r.type === "INVENTORY" ? Math.round(balances.reduce((t, b) => t + Number(b.quantity), 0) * 10000) / 10000 : null }));
 }
 
 export async function getItem(companyId: string, id: string) {
   const item = await prisma.inventoryItem.findFirst({
     where: { id, companyId },
-    select: { ...LIST_SELECT, externalProductId: true, createdAt: true, balances: { select: { quantity: true, value: true, location: { select: { id: true, name: true } } } } },
+    select: { ...LIST_SELECT, externalProductId: true, createdAt: true, balances: { select: { quantity: true, value: true, location: { select: { id: true, name: true } } } }, components: { orderBy: { position: "asc" }, select: { quantity: true, item: { select: { id: true, name: true, sku: true, type: true, salesPrice: true } } } } },
   });
   if (!item) throw notFound("Item");
-  const qty = await quantities(companyId, [id]);
+  const [qty, ordered] = await Promise.all([quantities(companyId, [id]), onOrder(companyId, [id])]);
   const lastMovement = await prisma.inventoryMovement.findFirst({ where: { companyId, itemId: id }, orderBy: { movementDate: "desc" }, select: { movementDate: true, kind: true } });
   return {
-    ...serialize(item, qty.get(id)),
+    ...serialize(item, qty.get(id), ordered.get(id)),
+    components: item.components.map((c) => ({ itemId: c.item.id, name: c.item.name, sku: c.item.sku, type: c.item.type, salesPrice: num(c.item.salesPrice), quantity: Number(c.quantity) })),
     externalProductId: item.externalProductId,
     createdAt: item.createdAt,
     locations:
@@ -428,7 +484,7 @@ export async function getItem(companyId: string, id: string) {
 
 /* ── CSV export / import ────────────────────────────────────────────── */
 
-const TYPE_LABEL: Record<ItemType, string> = { SERVICE: "Service", NON_INVENTORY: "Non-stock", INVENTORY: "Stock" };
+const TYPE_LABEL: Record<ItemType, string> = { SERVICE: "Service", NON_INVENTORY: "Non-stock", INVENTORY: "Stock", BUNDLE: "Bundle" };
 
 function csvCell(value: unknown) {
   const s = value == null ? "" : value instanceof Date ? value.toISOString().slice(0, 10) : String(value);
@@ -454,6 +510,7 @@ export const ITEM_CSV_COLUMNS: Array<[string, (r: ItemRow) => unknown]> = [
   ["Purchase tax", (r) => r.purchaseTaxCode],
   ["Preferred supplier", (r) => r.preferredSupplier?.name],
   ["Quantity on hand", (r) => r.quantity],
+  ["On order", (r) => r.onOrder],
   ["Reorder point", (r) => r.reorderPoint],
   ["Source", (r) => (r.source === "ERP" ? "ERP" : "This app")],
   ["Status", (r) => (r.isActive ? "Active" : "Inactive")],
@@ -481,14 +538,17 @@ export type ItemImportRow = {
   expenseAccount?: string;
   purchaseTaxCode?: string;
   preferredSupplier?: string;
+  reorderPoint?: number;
+  openingQuantity?: number;
+  openingDate?: string;
 };
 
-function typeOf(cell: string | undefined): ItemType | "INVENTORY_REJECTED" | undefined {
+function typeOf(cell: string | undefined): ItemType | undefined {
   const t = cell?.trim().toLowerCase().replace(/[\s_-]+/g, "");
   if (!t) return undefined;
   if (["service", "services"].includes(t)) return "SERVICE";
   if (["noninventory", "nonstock", "noninventorypart", "nonstockitem"].includes(t)) return "NON_INVENTORY";
-  if (["inventory", "stock", "inventorypart", "stockitem"].includes(t)) return "INVENTORY_REJECTED";
+  if (["inventory", "stock", "inventorypart", "stockitem"].includes(t)) return "INVENTORY";
   return undefined;
 }
 
@@ -518,6 +578,7 @@ export async function importItems(
   actor: Actor,
   runInTransaction: <T>(fn: () => Promise<T>) => Promise<T>,
 ) {
+  const { ownsStock } = await inventoryConfig(companyId);
   const [accounts, suppliers, taxCodes] = await Promise.all([
     prisma.account.findMany({ where: { companyId }, select: { id: true, code: true, name: true, type: true, isActive: true } }),
     prisma.supplier.findMany({ where: { companyId }, select: { id: true, name: true } }),
@@ -537,8 +598,16 @@ export async function importItems(
     const problems: string[] = [];
     if (!name) problems.push("Name is required");
     const type = typeOf(row.type);
-    if (type === "INVENTORY_REJECTED") problems.push("Stock items come from the ERP; import services and non-stock items only");
-    else if (row.type?.trim() && !type) problems.push(`Type "${row.type}" isn't Service or Non-stock`);
+    if (type === "INVENTORY" && !ownsStock) problems.push("Stock items come from the ERP; import services and non-stock items only");
+    else if (row.type?.trim() && !type) problems.push(`Type "${row.type}" isn't Service, Non-stock${ownsStock ? " or Stock" : ""}`);
+    const openingQuantity = row.openingQuantity ?? 0;
+    if (openingQuantity < 0) problems.push("Opening quantity can't be negative");
+    if (openingQuantity > 0) {
+      if (type !== "INVENTORY") problems.push("Only stock items have an opening quantity");
+      if (!(row.purchaseCost != null && row.purchaseCost > 0)) problems.push("Opening stock needs a cost");
+      if (!row.openingDate?.trim()) problems.push("Opening stock needs a date");
+      else if (!/^\d{4}-\d{2}-\d{2}$/.test(row.openingDate.trim()) || Number.isNaN(Date.parse(row.openingDate.trim()))) problems.push("Opening date must look like 2026-01-31");
+    }
     if (row.salesPrice != null && row.salesPrice < 0) problems.push("Sales price can't be negative");
     if (row.purchaseCost != null && row.purchaseCost < 0) problems.push("Cost can't be negative");
     const income = account(row.incomeAccount, INCOME_TYPES);
@@ -574,7 +643,7 @@ export async function importItems(
     }
     const input: ItemInput = {
       name,
-      type: (type as ItemType | undefined) ?? "SERVICE",
+      type: type ?? "SERVICE",
       sku,
       category: row.category,
       unit: row.unit,
@@ -587,6 +656,8 @@ export async function importItems(
       expenseAccountId: (expense as { id: string | null }).id,
       purchaseTaxCode: clean(row.purchaseTaxCode),
       preferredSupplierId,
+      reorderPoint: row.reorderPoint ?? null,
+      opening: openingQuantity > 0 ? { quantity: openingQuantity, unitCost: row.purchaseCost!, date: row.openingDate!.trim() } : null,
     };
     try {
       const created = await runInTransaction(() => createItem(companyId, input, actor));

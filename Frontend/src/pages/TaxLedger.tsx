@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { OpenLink } from "../components/OpenLink";
 import { EmptyState, Field, Loadable, PageHeader, Pagination } from "../components/ui";
 import { Select } from "../components/Select";
 import { useCompany } from "../lib/company";
@@ -97,7 +98,7 @@ export function TaxLedgerPage() {
                           <span className="sub">{row.accountName}</span>
                         </td>
                         <td>
-                          {row.journalNumber}
+                          <OpenLink to={`JOURNAL:${row.journalId}`}>{row.journalNumber}</OpenLink>
                           <span className="sub">
                             {moduleLabel(row.sourceModule)}
                             {row.reference ? ` · ${row.reference}` : ""}

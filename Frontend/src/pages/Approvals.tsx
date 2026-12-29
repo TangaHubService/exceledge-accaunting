@@ -16,6 +16,7 @@ import {
 } from "../lib/approvals";
 import { useCompany } from "../lib/company";
 import { amount, dateTime, daysBetween, plural } from "../lib/format";
+import { useUserNames } from "../lib/people";
 import { Link, setQueryParam, useLocation } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 
@@ -37,6 +38,7 @@ export function ApprovalProgress({ approval }: { approval: ApprovalRequest }) {
 }
 
 export function ApprovalHistory({ approval }: { approval: ApprovalRequest }) {
+  const who = useUserNames();
   const levels = Math.max(approval.requiredLevels, 1);
   return (
     <>
@@ -62,7 +64,7 @@ export function ApprovalHistory({ approval }: { approval: ApprovalRequest }) {
                       <>
                         <Badge tone="positive">Approved</Badge>
                         <span className="sub">
-                          User #{done.erpUserId} · {dateTime(done.createdAt)}
+                          {who(done.erpUserId)} · {dateTime(done.createdAt)}
                         </span>
                       </>
                     ) : current ? (
@@ -96,7 +98,7 @@ export function ApprovalHistory({ approval }: { approval: ApprovalRequest }) {
                       <strong>{DECISION_LABEL[d.decision] ?? d.decision}</strong>
                       {d.decision !== "RESUBMITTED" && <span className="muted"> · level {d.level}</span>}
                       <span className="sub">
-                        User #{d.erpUserId}
+                        {who(d.erpUserId)}
                         {d.erpRole ? ` · ${roleLabel(d.erpRole)}` : ""}
                       </span>
                       {d.note && <span className="sub">“{d.note}”</span>}
@@ -125,6 +127,7 @@ const TYPE_FILTERS: Array<{ value: string; label: string }> = [
 ];
 
 export function Approvals() {
+  const who = useUserNames();
   const { can } = useSession();
   const { currency } = useCompany();
   const { query } = useLocation();
@@ -171,7 +174,7 @@ export function Approvals() {
       render: (a) => (
         <>
           {age(a.createdAt)}
-          <span className="sub">{a.requestedByErpUserId ? `User #${a.requestedByErpUserId}` : "System"}</span>
+          <span className="sub">{a.requestedByErpUserId ? who(a.requestedByErpUserId) : "System"}</span>
         </>
       ),
     },
@@ -249,6 +252,7 @@ export function Approvals() {
 }
 
 function ApprovalDrawer({ id, canDecide, onClose, onChanged }: { id: string; canDecide: boolean; onClose: () => void; onChanged: () => void }) {
+  const who = useUserNames();
   const { api } = useSession();
   const { toast } = useFeedback();
   const { currency } = useCompany();
@@ -349,13 +353,13 @@ function ApprovalDrawer({ id, canDecide, onClose, onChanged }: { id: string; can
                   </>
                 )}
                 <dt>Requested by</dt>
-                <dd>{a.requestedByErpUserId ? `User #${a.requestedByErpUserId}` : "System"}</dd>
+                <dd>{a.requestedByErpUserId ? who(a.requestedByErpUserId) : "System"}</dd>
                 {a.decidedAt && (
                   <>
                     <dt>Decided</dt>
                     <dd>
                       {dateTime(a.decidedAt)}
-                      {a.decidedByErpUserId ? ` · User #${a.decidedByErpUserId}` : ""}
+                      {a.decidedByErpUserId ? ` · ${who(a.decidedByErpUserId)}` : ""}
                     </dd>
                   </>
                 )}

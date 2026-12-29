@@ -1,21 +1,16 @@
 import type { RecurringTemplate, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { type Actor, HttpError, isoDay, notFound, optionalDay } from "../../lib/http";
-import { documentLines } from "../../lib/http-documents";
 import { withJobLock } from "../../lib/job-lock";
 import { inTransaction, prisma } from "../../lib/prisma";
 import { writeAudit } from "../audit/audit.service";
-import * as ap from "../ap/ap.service";
-import * as ar from "../ar/ar.service";
+import { mailConfigured } from "../../lib/mailer";
 import { notify } from "../notifications/notification.service";
+import { queueEmail } from "../notifications/outbound-email.service";
+import { assertTemplateParty, AUTOMATIC, type RecurringCapability } from "./recurring-kinds";
 
 const DAY = 86_400_000;
 const SYSTEM: Actor = { erpUserId: 0, erpRole: "SYSTEM" };
-
-/** What to post each time, without dates: those come from the schedule. */
-const common = { lines: documentLines, description: z.string().max(1000).optional(), dueInDays: z.number().int().min(0).max(365).default(0) };
-const invoicePayload = z.object({ customerId: z.string().min(1), ...common });
-const billPayload = z.object({ supplierId: z.string().min(1), ...common });
 
 const KINDS = [
   "invoice", "estimate", "sales-order", "credit-note", "sales-receipt", "refund-receipt", "delayed-credit", "delayed-charge",
@@ -35,31 +30,26 @@ export const templateBody = z
     partyName: z.string().trim().max(200).nullish(),
     amount: z.number().min(0).max(1e13).nullish(),
     payload: z.record(z.string(), z.unknown()).nullish(),
+    /** Emails each invoice to the customer as it is created */
+    autoSend: z.boolean().default(false),
     isActive: z.boolean().default(true),
   })
   .superRefine((t, ctx) => {
     if (t.endDate && t.endDate.slice(0, 10) <= t.startDate.slice(0, 10)) ctx.addIssue({ code: "custom", path: ["endDate"], message: "End date must be after the start date" });
+    if (t.autoSend && t.kind !== "invoice") ctx.addIssue({ code: "custom", path: ["autoSend"], message: "Only invoices can be emailed as they are created" });
     if (t.mode !== "SCHEDULED") return;
-    if (t.kind !== "invoice" && t.kind !== "bill") return void ctx.addIssue({ code: "custom", path: ["mode"], message: "Only invoices and bills can be created automatically; use a reminder" });
-    const parsed = (t.kind === "invoice" ? invoicePayload : billPayload).safeParse(t.payload);
+    const automatic = AUTOMATIC[t.kind];
+    if (!automatic) return void ctx.addIssue({ code: "custom", path: ["mode"], message: "This type can't be created automatically; use a reminder" });
+    const parsed = automatic.schema.safeParse(t.payload ?? {});
     if (!parsed.success) ctx.addIssue({ code: "custom", path: ["payload"], message: parsed.error.issues[0].message });
   });
 export type TemplateInput = z.infer<typeof templateBody>;
-type Can = (capability: "ar:manage" | "ap:manage" | "journal:create" | "bank:manage") => boolean;
-
-const CAPABILITY = (kind: string) =>
-  ["bill", "supplier-credit", "purchase-order"].includes(kind)
-    ? ("ap:manage" as const)
-    : ["cheque", "credit-card-credit", "bank-deposit", "transfer"].includes(kind)
-      ? ("bank:manage" as const)
-      : kind === "journal" || kind === "expense"
-        ? ("journal:create" as const)
-        : ("ar:manage" as const);
+type Can = (capability: RecurringCapability) => boolean;
 
 /** A template posts later without a person, so whoever saves it must be allowed to post that kind now. */
 function assertMay(kind: string, can: Can) {
-  const capability = CAPABILITY(kind);
-  if (!can(capability)) throw new HttpError(403, `Missing capability: ${capability}`);
+  const needs = AUTOMATIC[kind]?.needs ?? (kind === "expense" ? (["journal:create"] as const) : (["ar:manage"] as const));
+  for (const capability of needs) if (!can(capability)) throw new HttpError(403, `Missing capability: ${capability}`);
 }
 
 const utcDay = (d: string | Date) => new Date(`${(typeof d === "string" ? d : d.toISOString()).slice(0, 10)}T00:00:00.000Z`);
@@ -81,6 +71,8 @@ function schedule(t: { mode: string; startDate: Date; endDate: Date | null; inte
 
 const view = (t: RecurringTemplate) => ({ ...t, amount: t.amount === null ? null : Number(t.amount) });
 
+export const recurringOptions = () => ({ automatic: Object.keys(AUTOMATIC), emailReady: mailConfigured() });
+
 export async function listTemplates(companyId: string) {
   return (await prisma.recurringTemplate.findMany({ where: { companyId }, orderBy: { name: "asc" } })).map(view);
 }
@@ -89,13 +81,6 @@ async function load(companyId: string, id: string) {
   const t = await prisma.recurringTemplate.findFirst({ where: { id, companyId } });
   if (!t) throw notFound("Recurring template");
   return t;
-}
-
-async function assertParty(companyId: string, input: TemplateInput) {
-  if (input.mode !== "SCHEDULED") return;
-  const p = input.payload as { customerId?: string; supplierId?: string };
-  const found = input.kind === "invoice" ? await prisma.customer.count({ where: { id: p.customerId, companyId } }) : await prisma.supplier.count({ where: { id: p.supplierId, companyId } });
-  if (!found) throw new Error(input.kind === "invoice" ? "Choose a customer of this company" : "Choose a supplier of this company");
 }
 
 const fieldsOf = (input: TemplateInput) => ({
@@ -112,7 +97,7 @@ const log = (companyId: string, actor: Actor, action: string, id: string, newVal
 
 export async function createTemplate(companyId: string, input: TemplateInput, actor: Actor, can: Can) {
   assertMay(input.kind, can);
-  await assertParty(companyId, input);
+  await assertTemplateParty(companyId, input.payload);
   const data = fieldsOf(input);
   const t = await prisma.recurringTemplate.create({ data: { ...data, companyId, nextDate: schedule(data, 0), createdByErpUserId: actor.erpUserId } });
   await log(companyId, actor, "CREATE", t.id, { kind: t.kind, name: t.name });
@@ -123,7 +108,7 @@ export async function updateTemplate(companyId: string, id: string, input: Templ
   const before = await load(companyId, id);
   assertMay(before.kind, can);
   if (input.kind !== before.kind) throw new Error("A template can't change its transaction type");
-  await assertParty(companyId, input);
+  await assertTemplateParty(companyId, input.payload);
   const data = fieldsOf(input);
   // A changed schedule never reaches back to dates that already ran.
   let done = 0;
@@ -156,16 +141,14 @@ async function generate(companyId: string, id: string, date: Date, advance: bool
       if (!moved.count) throw new Error("This occurrence was already created");
     }
     let number: string | null = null;
-    if (t.mode === "REMINDER" || (t.kind !== "invoice" && t.kind !== "bill")) {
+    const automatic = AUTOMATIC[t.kind];
+    if (t.mode === "REMINDER" || !automatic) {
       await notify({ companyId, title: `Recurring reminder: ${t.name}`, body: `Create the ${t.kind.replace(/-/g, " ")} dated ${day}.`, severity: "INFO", entityType: "RecurringTemplate", entityId: id });
-    } else if (t.kind === "invoice") {
-      const p = invoicePayload.parse(t.payload);
-      const doc = await ar.createInvoice(companyId, { customerId: p.customerId, lines: p.lines, description: p.description, invoiceDate: day, dueDate: new Date(date.getTime() + p.dueInDays * DAY).toISOString().slice(0, 10) }, actor);
-      number = doc.invoiceNumber;
     } else {
-      const p = billPayload.parse(t.payload);
-      const doc = await ap.createBill(companyId, { supplierId: p.supplierId, lines: p.lines, description: p.description, billDate: day, dueDate: new Date(date.getTime() + p.dueInDays * DAY).toISOString().slice(0, 10) }, actor);
-      number = doc.billNumber;
+      const made = await automatic.create(companyId, automatic.schema.parse(t.payload) as never, day, actor);
+      number = made.number;
+      // Queued with the invoice, so it is sent only if the invoice really posted.
+      if (t.autoSend && t.kind === "invoice") await queueEmail(companyId, { kind: "INVOICE", entityId: made.id, title: `Invoice ${number}` }, actor);
     }
     await log(companyId, actor, "GENERATE", id, { day, number });
     return { date: day, number };
@@ -176,7 +159,7 @@ async function generate(companyId: string, id: string, date: Date, advance: bool
 export async function useTemplate(companyId: string, id: string, actor: Actor, can: Can) {
   const t = await load(companyId, id);
   assertMay(t.kind, can);
-  if (t.kind !== "invoice" && t.kind !== "bill") throw new Error("Open the form to create this transaction");
+  if (!AUTOMATIC[t.kind]) throw new Error("Open the form to create this transaction");
   if (!t.payload) throw new Error("This template has no saved transaction");
   return inTransaction(async () => {
     const today = utcDay(new Date());

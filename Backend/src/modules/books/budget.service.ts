@@ -456,7 +456,7 @@ export async function enforceBudget(
   if (!warnings.length) return [];
 
   const describe = (w: BudgetWarning) =>
-    `${w.account} in ${w.period}${[w.costCentre && ` cost centre ${w.costCentre}`, w.project && ` project ${w.project}`, w.branchId && ` branch ${w.branchId}`].filter(Boolean).join(",")}: budget ${w.budget}, spent ${w.actual} (${w.over} over)`;
+    `${w.account} in ${w.period}${[w.costCentre && ` class ${w.costCentre}`, w.project && ` project ${w.project}`, w.branchId && ` branch ${w.branchId}`].filter(Boolean).join(",")}: budget ${w.budget}, spent ${w.actual} (${w.over} over)`;
   const blockable = !journal.integrationEventId && !warnOnly.getStore() && (!journal.sourceModule || BLOCKABLE_SOURCES.has(journal.sourceModule));
   if (mode === "BLOCK" && blockable) {
     throw new Error(`Posting would exceed the active budget ${budget.name}: ${warnings.map(describe).join("; ")}`);

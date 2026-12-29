@@ -2,7 +2,7 @@ import { ArrowLeft, Download, Filter, Info, Pencil, RefreshCw, Search, SlidersHo
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useFeedback } from "../../components/feedback";
 import { SERIES, TimeChart } from "../../components/reports/charts";
-import { GiveFeedback, Modal, PageTitle, RpSelect } from "../../components/reports/kit";
+import { Modal, PageTitle, RpSelect } from "../../components/reports/kit";
 import { Drawer, ErrorState, Menu } from "../../components/ui";
 import { useCompany } from "../../lib/company";
 import { amount, isoDay } from "../../lib/format";
@@ -397,7 +397,6 @@ export function KpiScorecard() {
         title="KPI Scorecard"
         actions={
           <>
-            <GiveFeedback />
             <button type="button" className="rp-btn" onClick={() => setCreating(true)}>
               Create KPI
             </button>

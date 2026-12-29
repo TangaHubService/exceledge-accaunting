@@ -1,5 +1,7 @@
 import nodemailer, { type Transporter } from "nodemailer";
 import { env } from "../config/env";
+import { HttpError } from "./http";
+import { isPracticeCompany } from "./practice";
 
 export class MailNotConfiguredError extends Error {
   readonly status = 503;
@@ -34,6 +36,8 @@ export function mailConfigured() {
 
 /** Sends one message. `fromName` puts the company's name on the configured sender address. */
 export async function sendMail(input: {
+  /** The company it is sent for: a practice company never emails anyone. */
+  companyId: string;
   to: string;
   cc?: string;
   replyTo?: string;
@@ -42,6 +46,7 @@ export async function sendMail(input: {
   text: string;
   attachments?: Array<{ filename: string; content: Buffer; contentType?: string }>;
 }) {
+  if (await isPracticeCompany(input.companyId)) throw new HttpError(409, "The practice company doesn't send emails");
   const t = transport();
   const address = env.mailFrom || "no-reply@localhost";
   const bare = address.match(/<([^>]+)>/)?.[1] ?? address;

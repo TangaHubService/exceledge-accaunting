@@ -47,6 +47,8 @@ export type JournalLineDetail = Journal["lines"][number] & { costCentre?: string
 export type JournalDetail = Omit<Journal, "lines"> & {
   lines: JournalLineDetail[];
   approval?: ApprovalRequest | null;
+  /** The document that made it, when there is one the person may see */
+  source?: { kind?: string; id?: string; label: string; path?: string } | null;
   exchangeRate?: string | number | null;
   branchId?: string | null;
   createdByErpUserId?: number | null;
@@ -93,6 +95,23 @@ const ENTITY_LABEL: Record<string, string> = {
   PeriodClose: "Period close",
   InventoryAdjustment: "Inventory adjustment",
   PurchaseOrder: "Purchase order",
+  ApPayment: "Supplier payment",
+  ApCreditNote: "Supplier credit",
+  ArInvoice: "Invoice",
+  ArReceipt: "Payment received",
+  ArCreditNote: "Credit note",
+  ArRefund: "Refund",
+  CommercialDocument: "Estimate or order",
+  FinancialAccount: "Bank or cash account",
+  AccountingActivation: "Accounting set up",
+  SetupSectionStatus: "Setup step",
+  BusinessAccountingInfo: "Business details",
+  PartyDefaults: "Customer and supplier defaults",
+  NumberSequence: "Document numbering",
+  OutboundEmail: "Email",
+  IntegrationKey: "API key",
+  AnomalyFlag: "Unusual entry",
+  TimeActivity: "Time entry",
 };
 
 export function entityTypeLabel(type: string | null | undefined) {

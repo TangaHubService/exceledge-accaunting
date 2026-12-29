@@ -15,12 +15,12 @@ function snapshot() {
   return window.location.pathname + window.location.search;
 }
 
-export function navigate(to: string, { replace = false } = {}) {
+export function navigate(to: string, { replace = false, keepScroll = false }: { replace?: boolean; keepScroll?: boolean } = {}) {
   if (to === snapshot()) return;
   if (replace) window.history.replaceState(null, "", to);
   else window.history.pushState(null, "", to);
   listeners.forEach((l) => l());
-  if (!replace) window.scrollTo(0, 0);
+  if (!replace && !keepScroll) window.scrollTo(0, 0);
 }
 
 export function useLocation() {

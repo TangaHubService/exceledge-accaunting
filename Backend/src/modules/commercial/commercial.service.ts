@@ -1,9 +1,12 @@
+import { documentLocation, lineTags, locationOf } from "../../lib/dimensions";
+import { assertDimensions } from "../journals/journal.service";
 import { roundMoney, type DocumentLineInput } from "@exceledge/accounting-domain";
 import type { CommercialDocumentKind, CommercialDocumentStatus, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { functionalCurrencyOf, priceDocumentLines } from "../../lib/documents";
 import { type Actor, HttpError, isoDay, notFound, optionalDay, optionalText, toDate } from "../../lib/http";
 import { inTransaction, lockForTransaction, prisma } from "../../lib/prisma";
+import { expensePrefs } from "../../lib/company-settings";
 import * as ap from "../ap/ap.service";
 import { documentApprovalPlan, requestApproval } from "../approvals/approval.service";
 import * as ar from "../ar/ar.service";
@@ -46,6 +49,7 @@ const lineBody = z.object({
   unitPrice: z.number().min(0),
   taxCode: optionalText(40),
   taxInclusive: z.boolean().optional(),
+  ...lineTags,
 });
 
 export const documentBody = z.object({
@@ -71,6 +75,7 @@ export const documentBody = z.object({
   discountPct: z.number().min(0).max(100).nullish(),
   deposit: z.number().min(0).nullish(),
   projectId: z.string().min(1).nullish(),
+  ...documentLocation,
   meta: z.record(z.string(), z.unknown()).nullish(),
   lines: z.array(lineBody).min(1, "Add at least one line").max(200),
 });
@@ -149,15 +154,19 @@ async function prepare(companyId: string, slug: KindSlug, input: DocumentBody) {
       taxCode: l.taxCode,
       accountId: l.accountId,
       taxInclusive: l.taxInclusive,
+      costCentre: l.costCentre,
+      project: l.project,
     })),
     date,
     config.side,
   );
+  await assertDimensions(companyId, { costCentres: input.lines.map((l) => l.costCentre), projects: input.lines.map((l) => l.project) });
   const net = roundMoney(priced.net);
   const tax = roundMoney(priced.tax);
   return {
     config,
     partyName,
+    branchId: (await locationOf(companyId, input.branchId)) ?? null,
     date,
     currency,
     net,
@@ -176,6 +185,8 @@ async function prepare(companyId: string, slug: KindSlug, input: DocumentBody) {
       taxCode: l.taxCode ?? null,
       taxRate: l.taxRate,
       tax: l.tax,
+      costCentre: l.costCentre ?? null,
+      project: l.project ?? null,
     })),
   };
 }
@@ -207,6 +218,7 @@ function headerData(input: DocumentBody, p: Awaited<ReturnType<typeof prepare>>)
     total: p.total,
     deposit: input.deposit ?? 0,
     projectId: input.projectId ?? null,
+    branchId: p.branchId,
     meta: (input.meta ?? undefined) as Prisma.InputJsonValue | undefined,
   };
 }
@@ -214,6 +226,7 @@ function headerData(input: DocumentBody, p: Awaited<ReturnType<typeof prepare>>)
 export async function createDocument(companyId: string, slug: KindSlug, input: DocumentBody, actor: Actor) {
   return inTransaction(async () => {
     const p = await prepare(companyId, slug, input);
+    if (p.config.kind === "PURCHASE_ORDER" && !(await expensePrefs(companyId)).purchaseOrders) throw new HttpError(409, "Purchase orders are turned off in Expenses settings");
     await lockForTransaction(`commercial-series:${companyId}:${p.config.series}`);
     const number = input.number ?? (await nextNumbers(companyId))[p.config.series];
     const plan = p.config.kind === "PURCHASE_ORDER" ? await documentApprovalPlan(companyId, "PurchaseOrder", p.total) : null;
@@ -340,6 +353,8 @@ export async function convertDocument(companyId: string, id: string, input: z.in
     if (!rule.targets.includes(input.target)) throw new Error(`A ${slugOf(doc.kind).replace(/-/g, " ")} can't become a ${input.target.toLowerCase().replace(/_/g, " ")}`);
     if (!rule.statuses.includes(doc.status)) throw new HttpError(409, `This document is ${doc.status.toLowerCase().replace(/_/g, " ")} and can't be converted`);
     const date = input.date ?? new Date().toISOString().slice(0, 10);
+    // The document's own project covers lines that don't name one.
+    const projectCode = await projectCodeOf(companyId, doc.projectId);
     const lines = doc.lines.map((l): DocumentLineInput => ({
       description: l.description,
       quantity: Number(l.quantity),
@@ -348,6 +363,8 @@ export async function convertDocument(companyId: string, id: string, input: z.in
       taxCode: l.taxCode,
       accountId: l.accountId,
       itemId: l.itemId,
+      costCentre: l.costCentre,
+      project: l.project ?? projectCode,
     }));
 
     if (input.target === "BILL") return billPurchaseOrder(companyId, doc, input, date, actor);
@@ -356,10 +373,10 @@ export async function convertDocument(companyId: string, id: string, input: z.in
     if (doc.lines.some((l) => Number(l.billedQuantity) > 0.00005) && (doc.kind === "ESTIMATE" || doc.kind === "PROPOSAL")) throw new HttpError(409, "Part of this estimate is already billed; bill the rest with a progress invoice");
     let result: { id: string; number: string; type: string };
     if (input.target === "INVOICE") {
-      const invoice = await ar.createInvoice(companyId, { customerId: doc.customerId, invoiceDate: date, dueDate: input.dueDate, currency: doc.currency, description: doc.memo ?? undefined, lines }, actor);
+      const invoice = await ar.createInvoice(companyId, { customerId: doc.customerId, invoiceDate: date, dueDate: input.dueDate, currency: doc.currency, description: doc.memo ?? undefined, branchId: doc.branchId, lines }, actor);
       result = { id: invoice.id, number: invoice.invoiceNumber, type: "ArInvoice" };
     } else if (input.target === "CREDIT_NOTE") {
-      const note = await ar.createCreditNote(companyId, { customerId: doc.customerId, noteDate: date, reason: doc.memo || `Delayed credit ${doc.number}`, net: Number(doc.net), tax: Number(doc.tax), description: doc.memo ?? undefined }, actor);
+      const note = await ar.createCreditNote(companyId, { customerId: doc.customerId, noteDate: date, reason: doc.memo || `Delayed credit ${doc.number}`, lines, branchId: doc.branchId, description: doc.memo ?? undefined }, actor);
       result = { id: note.id, number: note.creditNoteNumber, type: "ArCreditNote" };
     } else {
       const series = "sales-order";
@@ -388,9 +405,10 @@ export async function convertDocument(companyId: string, id: string, input: z.in
           tax: doc.tax,
           total: doc.total,
           projectId: doc.projectId,
+          branchId: doc.branchId,
           createdByErpUserId: actor.erpUserId,
           lines: {
-            create: doc.lines.map(({ lineNumber, description, serviceDate, itemId, accountId, quantity, unitPrice, discount, net, taxCode, taxRate, tax }) => ({ lineNumber, description, serviceDate, itemId, accountId, quantity, unitPrice, discount, net, taxCode, taxRate, tax })),
+            create: doc.lines.map(({ lineNumber, description, serviceDate, itemId, accountId, quantity, unitPrice, discount, net, taxCode, taxRate, tax, costCentre, project }) => ({ lineNumber, description, serviceDate, itemId, accountId, quantity, unitPrice, discount, net, taxCode, taxRate, tax, costCentre, project })),
           },
         },
       });
@@ -400,6 +418,11 @@ export async function convertDocument(companyId: string, id: string, input: z.in
     await audit(companyId, actor, "CONVERT", id, result);
     return { document: await loadDocument(companyId, id), converted: result };
   });
+}
+
+/** The code postings are tagged with for a document's project. */
+async function projectCodeOf(companyId: string, projectId: string | null) {
+  return projectId ? ((await prisma.project.findFirst({ where: { id: projectId, companyId }, select: { code: true } }))?.code ?? null) : null;
 }
 
 /** Item receipts not yet on a live bill; a rejected or reversed bill frees its receipts again. */
@@ -424,6 +447,7 @@ async function billPurchaseOrder(
 ) {
   const { accounts } = await inventoryConfig(companyId);
   const receipts = await billableReceipts(companyId, { purchaseOrderId: doc.id });
+  const projectCode = await projectCodeOf(companyId, doc.projectId);
   const lines: DocumentLineInput[] = [];
   const billedByLine = new Map<string, number>();
   for (const receipt of receipts) {
@@ -437,14 +461,14 @@ async function billPurchaseOrder(
   // Only stock waits for a goods receipt; services and non-stock items bill straight from the order.
   for (const l of doc.lines) {
     if (l.item?.type === "INVENTORY" || Number(l.billedQuantity) > 0) continue;
-    lines.push({ description: l.description, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice), discount: Number(l.discount), taxCode: l.taxCode, accountId: l.accountId });
+    lines.push({ description: l.description, quantity: Number(l.quantity), unitPrice: Number(l.unitPrice), discount: Number(l.discount), taxCode: l.taxCode, accountId: l.accountId, costCentre: l.costCentre, project: l.project ?? projectCode });
     billedByLine.set(l.id, Number(l.quantity));
   }
   if (!lines.length) throw new Error("Nothing to bill yet: receive the goods on this order first");
 
   const bill = await ap.createBill(
     companyId,
-    { supplierId: doc.supplierId!, supplierInvoiceNumber: input.supplierInvoiceNumber ?? undefined, billDate: date, dueDate: input.dueDate, poReference: doc.number, currency: doc.currency, description: doc.memo ?? undefined, lines },
+    { supplierId: doc.supplierId!, supplierInvoiceNumber: input.supplierInvoiceNumber ?? undefined, billDate: date, dueDate: input.dueDate, poReference: doc.number, currency: doc.currency, description: doc.memo ?? undefined, branchId: doc.branchId, lines },
     actor,
   );
   await markReceiptsBilled(receipts, bill.id);

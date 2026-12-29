@@ -44,7 +44,7 @@ function ValueBars({ rows, currency, empty }: { rows: Array<{ name: string; valu
 
 export function Inventory() {
   const { can, api } = useSession();
-  const { currency } = useCompany();
+  const { currency, ownsStock } = useCompany();
   const { confirm, toast } = useFeedback();
   const dash = useResource<InventoryDashboard>("/api/v1/inventory/dashboard");
   const [requesting, setRequesting] = useState(false);
@@ -86,13 +86,13 @@ export function Inventory() {
     <>
       <PageHeader
         title="Inventory"
-        description={dash.data ? `Stock value from every Excel Edge movement · ${METHOD_LABELS[dash.data.valuationMethod]}` : "Stock value from every Excel Edge movement"}
+        description={[ownsStock ? "What your stock is worth" : "Stock value from every Excel Edge movement", dash.data && METHOD_LABELS[dash.data.valuationMethod]].filter(Boolean).join(" · ")}
         actions={
           <>
             <Link to="/reports/inventory-valuation" className="btn">
               Valuation report
             </Link>
-            {can("inventory:manage") && (
+            {can("inventory:manage") && !ownsStock && (
               <button type="button" className="btn btn-primary" onClick={loadOpening} disabled={requesting}>
                 <DownloadCloud size={16} aria-hidden="true" />
                 {requesting ? "Requesting…" : "Load opening stock"}
@@ -106,7 +106,7 @@ export function Inventory() {
         {(d) => {
           const r = d.reconciliation;
           const attention: Attention[] = [];
-          if (!d.openingLoaded) {
+          if (!d.openingLoaded && !ownsStock) {
             attention.push({
               key: "opening",
               tone: "warning",
@@ -250,7 +250,7 @@ export function Inventory() {
                   {d.recentMovements.length === 0 ? (
                     <EmptyState
                       title="No stock movements yet"
-                      body="Goods received, sales, adjustments and transfers in Excel Edge appear here as they happen, each with its value."
+                      body={ownsStock ? "Bills, invoices, returns and adjustments of stock items appear here, each with its value." : "Goods received, sales, adjustments and transfers in Excel Edge appear here as they happen, each with its value."}
                     />
                   ) : (
                     <table className="table">

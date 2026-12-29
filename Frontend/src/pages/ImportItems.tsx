@@ -1,6 +1,7 @@
+import { useCompany } from "../lib/company";
 import { type CsvImportField, CsvImportPage } from "../components/CsvImport";
 
-/** Fields the item import endpoint accepts. Headers from our own export are recognised. Stock items come from the ERP. */
+/** Fields the item import endpoint accepts. Headers from our own export are recognised. Stock items can be imported only when this app keeps the stock. */
 const FIELDS: CsvImportField[] = [
   { key: "name", label: "Name *", aliases: ["name", "item", "item name", "product", "product/service", "product/service name", "service"] },
   { key: "type", label: "Type (Service or Non-stock)", aliases: ["type", "item type"] },
@@ -27,6 +28,18 @@ const CONFIG = {
   templateRow: "Delivery,Service,DLV-1,Logistics,trip,Delivery within Kigali,5000,,VAT18,,,,,",
 };
 
+const STOCK_FIELDS: CsvImportField[] = [
+  { key: "reorderPoint", label: "Reorder point", aliases: ["reorder point", "reorder level"], number: true },
+  { key: "openingQuantity", label: "Opening quantity", aliases: ["opening quantity", "opening stock", "quantity on hand", "qty on hand"], number: true },
+  { key: "openingDate", label: "Opening date (2026-01-31)", aliases: ["opening date", "inventory start date", "as of date"] },
+];
+const STOCK_CONFIG = {
+  ...CONFIG,
+  fields: [...FIELDS.map((f) => (f.key === "type" ? { ...f, label: "Type (Service, Non-stock or Stock)" } : f)), ...STOCK_FIELDS],
+  templateRow: "Cement 50kg,Stock,CEM-50,Building,bag,,14000,,VAT18,,11000,,VATIN,,20,100,2026-01-01",
+};
+
 export function ImportItems() {
-  return <CsvImportPage config={CONFIG} />;
+  const { ownsStock } = useCompany();
+  return <CsvImportPage config={ownsStock ? STOCK_CONFIG : CONFIG} />;
 }

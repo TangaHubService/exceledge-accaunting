@@ -115,7 +115,7 @@ export async function runWorkflowRules(companyId: string, now = new Date()) {
       try {
         if (rule.action === "EMAIL") {
           if (!mailConfigured()) throw new Error("Email isn't set up on the server");
-          await sendMail({ to: rule.target, subject: `${rule.name}: ${what}`, text: [rule.message, what].filter(Boolean).join("\n\n") });
+          await sendMail({ companyId, to: rule.target, subject: `${rule.name}: ${what}`, text: [rule.message, what].filter(Boolean).join("\n\n") });
         } else await notify({ companyId, title: rule.name, body: [what, rule.message].filter(Boolean).join(". "), targetRole: rule.target, entityType: t.entityType, entityId: e.entityId ?? undefined });
         await prisma.workflowRuleRun.update({ where: { id: run.id }, data: { status: "SENT", detail: null } });
         out.sent += 1;

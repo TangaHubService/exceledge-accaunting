@@ -1,7 +1,10 @@
 import { Router } from "express";
 import { z } from "zod";
 import { AuthedRequest, authenticateErpJwt, getRequestMeta, requireCapability, resolveCompany, can } from "../../middleware/auth";
+import { advancedPrefs } from "../../lib/company-settings";
+import { prisma } from "../../lib/prisma";
 import * as journals from "./journal.service";
+import { DOCUMENT_KINDS, documentJournals, isDocumentKind, sourceOf } from "./source-document.service";
 
 export const journalsRouter = Router();
 journalsRouter.use(authenticateErpJwt, requireCapability("journal:view"), resolveCompany);
@@ -50,10 +53,22 @@ journalsRouter.get("/", async (req: AuthedRequest, res) => {
   res.json({ success: true, data });
 });
 
+/** The entries one document made, for its "Entries in the books" section. */
+journalsRouter.get("/for/:kind/:id", async (req: AuthedRequest, res) => {
+  try {
+    const { kind, id } = req.params;
+    if (!isDocumentKind(kind)) return res.status(404).json({ success: false, error: "Document not found" });
+    if (!can(req, DOCUMENT_KINDS[kind].needs)) return res.status(403).json({ success: false, error: "You don't have permission to see this document" });
+    return res.json({ success: true, data: await documentJournals(req.companyId!, kind, id) });
+  } catch (e) {
+    return res.status((e as { status?: number }).status ?? 500).json({ success: false, error: (e as Error).message });
+  }
+});
+
 journalsRouter.get("/:id", async (req: AuthedRequest, res) => {
   const data = await journals.getJournal(req.companyId!, req.params.id);
   if (!data) return res.status(404).json({ success: false, error: "Not found" });
-  return res.json({ success: true, data });
+  return res.json({ success: true, data: { ...data, source: await sourceOf(req.companyId!, data, (c) => can(req, c)) } });
 });
 
 journalsRouter.get("/:id/approval-requirement", async (req: AuthedRequest, res) => {
@@ -65,13 +80,17 @@ journalsRouter.get("/:id/approval-requirement", async (req: AuthedRequest, res) 
 
 journalsRouter.post("/", requireCapability("journal:create"), async (req: AuthedRequest, res) => {
   try {
-    const body = journalBody.extend({ postImmediately: z.boolean().optional(), submit: z.boolean().optional() }).parse(req.body);
+    const body = journalBody.extend({ postImmediately: z.boolean().optional(), submit: z.boolean().optional(), allowDuplicateNumber: z.boolean().optional() }).parse(req.body);
 
     if (body.postImmediately && !can(req, "journal:post")) {
       return res.status(403).json({ success: false, error: "Missing capability: journal:post" });
     }
 
-    const { postImmediately, submit, ...rest } = body;
+    const { postImmediately, submit, allowDuplicateNumber, ...rest } = body;
+    if (rest.referenceNumber?.trim() && !allowDuplicateNumber && (await advancedPrefs(req.companyId!)).warnJournalNumber) {
+      const used = await prisma.journal.findFirst({ where: { companyId: req.companyId!, sourceDocumentType: null, referenceNumber: { equals: rest.referenceNumber.trim(), mode: "insensitive" }, status: { not: "CANCELLED" } }, select: { journalNumber: true } });
+      if (used) return res.status(409).json({ success: false, code: "DUPLICATE_NUMBER", error: `Journal number ${rest.referenceNumber.trim()} is already used on ${used.journalNumber}` });
+    }
     const input = { ...rest, journalType: "MANUAL" as const };
     if (postImmediately) return res.status(201).json({ success: true, data: await journals.createAndPostJournal(req.companyId!, input, actor(req)) });
     if (submit) {

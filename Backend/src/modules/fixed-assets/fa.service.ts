@@ -78,8 +78,15 @@ async function faDefaults(companyId: string) {
 }
 
 export async function ensureFaCategories(companyId: string, actor: Actor = {}) {
-  const count = await prisma.fixedAssetCategory.count({ where: { companyId } });
-  if (count > 0) return;
+  if (await prisma.fixedAssetCategory.count({ where: { companyId } })) return;
+  // Two requests can both find none; the second waits here, then finds the first one's.
+  await inTransaction(async () => {
+    await lockForTransaction(`fa-categories:${companyId}`);
+    if (!(await prisma.fixedAssetCategory.count({ where: { companyId } }))) await createFaCategories(companyId, actor);
+  });
+}
+
+async function createFaCategories(companyId: string, actor: Actor) {
   const defaults = await faDefaults(companyId);
   for (const seed of FA_CATEGORY_SEED) {
     await prisma.fixedAssetCategory.create({

@@ -1,3 +1,4 @@
+import { documentLocation } from "../../lib/dimensions";
 import { AP_PAYMENT_METHODS } from "@exceledge/accounting-domain";
 import { type Response, Router } from "express";
 import { z } from "zod";
@@ -297,6 +298,15 @@ apRouter.get("/suppliers/:id/transactions", async (req: AuthedRequest, res) => {
   }
 });
 
+/** The supplier's latest bill, to start the next one from (Advanced settings: pre-fill bills). */
+apRouter.get("/suppliers/:id/last-bill", async (req: AuthedRequest, res) => {
+  try {
+    res.json({ success: true, data: await ap.lastBill(req.companyId!, req.params.id) });
+  } catch (e) {
+    fail(res, e, notFoundStatus(e));
+  }
+});
+
 apRouter.get("/suppliers/:id/credits", async (req: AuthedRequest, res) => {
   try {
     res.json({ success: true, data: await profile.supplierCredits(req.companyId!, req.params.id) });
@@ -386,7 +396,7 @@ apRouter.get("/suppliers/:id/statement", async (req: AuthedRequest, res) => {
 
 apRouter.get("/bills", async (req: AuthedRequest, res) => {
   const status = req.query.status === "ALL" ? "ALL" : "OPEN";
-  res.json({ success: true, data: await ap.listBills(req.companyId!, { status, supplierId: str(req.query.supplierId) }) });
+  res.json({ success: true, data: await ap.listBills(req.companyId!, { status, supplierId: str(req.query.supplierId), tag: str(req.query.tag) }) });
 });
 
 apRouter.post("/bills", requireCapability("ap:manage"), async (req: AuthedRequest, res) => {
@@ -405,7 +415,9 @@ apRouter.post("/bills", requireCapability("ap:manage"), async (req: AuthedReques
         expenseAccountId: z.string().optional(),
         requireApproval: z.boolean().optional(),
         description: optionalText,
-        lines: documentLines.optional(),
+        lines: z.array(documentLines.element.extend({ customerId: z.string().nullish(), billable: z.boolean().optional() })).min(1).max(200).optional(),
+        tags: z.array(z.string().max(30)).max(10).optional(),
+        ...documentLocation,
       })
       .parse(req.body);
     res.status(201).json({ success: true, data: await inTransaction(() => ap.createBill(req.companyId!, body, actor(req))) });
@@ -516,6 +528,7 @@ apRouter.post("/credit-notes", requireCapability("ap:manage"), async (req: Authe
         tax: z.number().min(0).optional(),
         description: optionalText,
         lines: documentLines.optional(),
+        ...documentLocation,
         returnedItems: z
           .array(z.object({ itemId: z.string().min(1), locationId: z.string().min(1), quantity: z.number().positive() }))
           .max(200)

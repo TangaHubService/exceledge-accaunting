@@ -1,5 +1,6 @@
 import { Paperclip, Plus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { OpenLink } from "../components/OpenLink";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
 import { CustomFieldsPanel } from "../components/CustomFieldsPanel";
 import { ExpenseForm } from "../components/ExpenseForms";
@@ -9,6 +10,7 @@ import { Select } from "../components/Select";
 import { useCompany } from "../lib/company";
 import { EXPENSE_STATUS, PAYMENT_MODE_LABELS } from "../lib/expense";
 import { amount, date, isoDay } from "../lib/format";
+import { setQueryParam, useLocation } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 import type { ExpenseList, ExpenseStatus } from "../lib/types";
 import { monthStart } from "./WithholdingTax";
@@ -17,10 +19,23 @@ export function ExpensesList() {
   const { can, api } = useSession();
   const { currency } = useCompany();
   const { confirm, toast } = useFeedback();
-  const [from, setFrom] = useState(monthStart());
-  const [to, setTo] = useState(isoDay());
+  const { query } = useLocation();
+  const day = query.get("day");
+  const [from, setFrom] = useState(day ?? monthStart());
+  const [to, setTo] = useState(day ?? isoDay());
+  useEffect(() => {
+    if (day) (setFrom(day), setTo(day));
+  }, [day]);
   const [status, setStatus] = useState("");
-  const [open, setOpen] = useState(false);
+  const asked = query.get("new") === "1";
+  const [open, setOpenState] = useState(asked);
+  useEffect(() => {
+    if (asked) setOpenState(true);
+  }, [asked]);
+  const setOpen = (next: boolean) => {
+    setOpenState(next);
+    if (!next) setQueryParam("new", null);
+  };
   const [filesFor, setFilesFor] = useState<ExpenseList["rows"][number] | null>(null);
   const q = new URLSearchParams({ from, to, pageSize: "100" });
   if (status) q.set("status", status);
@@ -102,7 +117,7 @@ export function ExpensesList() {
                     <tr key={e.id} className={e.status === "REVERSED" || e.status === "REJECTED" ? "row-inactive" : undefined}>
                       <td className="nowrap">{date(e.expenseDate)}</td>
                       <td>
-                        {e.number}
+                        <OpenLink to={`EXPENSE:${e.id}`}>{e.number}</OpenLink>
                         <span className="sub">
                           {e.payeeName || e.employeeName || e.description || "—"}
                         </span>

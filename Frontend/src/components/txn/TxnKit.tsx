@@ -5,7 +5,6 @@ import {
   GripVertical,
   HelpCircle,
   History,
-  MessageSquareText,
   Paperclip,
   Settings,
   Sparkles,
@@ -14,13 +13,15 @@ import {
 } from "lucide-react";
 import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useCompany } from "../../lib/company";
-import { amount, date } from "../../lib/format";
+import { useCompanyLogo } from "../../lib/company-logo";
+import { usePreferences } from "../../lib/preferences";
+import { amount, date, isoDay } from "../../lib/format";
 import { navigate } from "../../lib/router";
-import { useSession } from "../../lib/session";
-import { newId, type RecurringTemplate, saveLocal, TXN_LABELS, type TxnKind, useTxnIndex } from "../../lib/txn";
+import { useResource, useSession } from "../../lib/session";
+import { type RecurringTemplate, TXN_LABELS, type TxnKind, useTxnIndex } from "../../lib/txn";
 import { type FieldErrors, validateYup, yup } from "../../lib/validation";
 import { useFeedback } from "../feedback";
-import { parseAmount } from "../forms";
+import { parseAmount, useShowError } from "../forms";
 import { Select, type SelectOption } from "../Select";
 
 /* ── Validation ────────────────────────────────────────── */
@@ -63,15 +64,14 @@ export const money = () =>
 
 /* ── Page chrome ───────────────────────────────────────── */
 
-export type TopAction = "copy" | "feedback" | "settings" | "help" | "autofill" | "close";
+export type TopAction = "copy" | "settings" | "help" | "autofill" | "close";
 
 export function TxnPage({
   title,
   kind,
   brand = true,
   onClose,
-  actions = ["feedback", "settings", "help", "close"],
-  feedbackLabel = "Feedback",
+  actions = ["settings", "help", "close"],
   onCopy,
   onSettings,
   onAutofill,
@@ -91,7 +91,6 @@ export function TxnPage({
   brand?: boolean;
   onClose: () => void;
   actions?: TopAction[];
-  feedbackLabel?: string;
   onCopy?: () => void;
   onSettings?: () => void;
   onAutofill?: () => void;
@@ -106,7 +105,6 @@ export function TxnPage({
   footer: ReactNode;
   children: ReactNode;
 }) {
-  const [feedback, setFeedback] = useState(false);
   const [help, setHelp] = useState(false);
   const [history, setHistory] = useState(false);
 
@@ -124,7 +122,7 @@ export function TxnPage({
         <div className="txn-brand">
           <img src="/logo.jpeg" alt="" width={34} height={34} />
           <span className="txn-brand-sep" />
-          <span>Excel Edge ERP</span>
+          <span>Exceledge</span>
         </div>
       )}
       <header className="txn-head">
@@ -146,14 +144,6 @@ export function TxnPage({
                   <span key={a} className="txn-head-group">
                     <button type="button" className="txn-link-btn" onClick={onCopy}>
                       <Copy size={18} /> Copy
-                    </button>
-                  </span>
-                );
-              case "feedback":
-                return (
-                  <span key={a} className="txn-head-group">
-                    <button type="button" className="txn-link-btn" onClick={() => setFeedback(true)}>
-                      <MessageSquareText size={18} /> {feedbackLabel}
                     </button>
                   </span>
                 );
@@ -179,7 +169,7 @@ export function TxnPage({
                 return (
                   <span key={a} className="txn-head-group">
                     {sep}
-                    <button type="button" className={`txn-icon txn-icon-box ${autofillOn ? "on" : ""}`} aria-label="Autofill" title="Autofill" aria-pressed={autofillOn} onClick={onAutofill}>
+                    <button type="button" className={`txn-icon txn-icon-box ${autofillOn ? "on" : ""}`} aria-label="Attach or fill from a file" title="Attach or fill from a file" aria-pressed={autofillOn} onClick={onAutofill}>
                       <Sparkles size={19} />
                     </button>
                   </span>
@@ -219,7 +209,6 @@ export function TxnPage({
         {right}
       </div>
       <footer className="txn-foot">{footer}</footer>
-      {feedback ? <FeedbackModal onClose={() => setFeedback(false)} /> : null}
     </div>
   );
 }
@@ -481,6 +470,7 @@ export type GridColumn<R> = {
   key: keyof R & string;
   label: string;
   width?: string;
+  minWidth?: number;
   align?: "right";
   kind?: "text" | "money" | "number" | "date" | "select" | "readonly";
   options?: SelectOption[];
@@ -489,6 +479,9 @@ export type GridColumn<R> = {
   onSet?: (row: R, value: string) => R;
   render?: (row: R, index: number) => ReactNode;
 };
+
+/** Narrowest useful column by kind of cell; a grid with many columns scrolls sideways inside its own box. */
+const MIN_WIDTH: Record<string, number> = { text: 120, money: 100, number: 64, select: 140, tax: 96 };
 
 export function LineGrid<R extends Record<string, string>>({
   columns,
@@ -555,7 +548,7 @@ export function LineGrid<R extends Record<string, string>>({
               <th className="txn-grid-handle" aria-label="Reorder" />
               <th className="txn-grid-num">#</th>
               {columns.map((c) => (
-                <th key={c.key} style={{ width: c.width }} className={c.align === "right" ? "right" : ""}>
+                <th key={c.key} style={{ width: c.width, minWidth: c.minWidth ?? MIN_WIDTH[c.key === "tax" ? "tax" : (c.kind ?? "text")] }} className={c.align === "right" ? "right" : ""}>
                   {c.label}
                 </th>
               ))}
@@ -880,59 +873,19 @@ export function Modal({
   );
 }
 
-export function FeedbackModal({ onClose }: { onClose: () => void }) {
-  const { toast } = useFeedback();
-  const [rating, setRating] = useState("");
-  const [text, setText] = useState("");
-  const [error, setError] = useState("");
-  return (
-    <Modal
-      title="Give feedback"
-      onClose={onClose}
-      footer={
-        <>
-          <button type="button" className="txn-btn-outline blue" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="txn-btn-primary"
-            onClick={() => {
-              if (!rating) return setError("Choose how this form worked for you.");
-              if (text.trim().length < 5) return setError("Tell us a little more (at least 5 characters).");
-              saveLocal("report-feedback", { id: newId(), form: window.location.pathname, rating, text: text.trim(), at: new Date().toISOString() });
-              toast("Thanks. Your feedback is saved.");
-              onClose();
-            }}
-          >
-            Send feedback
-          </button>
-        </>
-      }
-    >
-      <p className="muted">How's this form working for you?</p>
-      <div className="txn-segment" role="radiogroup">
-        {["Great", "Okay", "Not good"].map((r) => (
-          <button key={r} type="button" role="radio" aria-checked={rating === r} className={rating === r ? "on" : ""} onClick={() => (setRating(r), setError(""))}>
-            {r}
-          </button>
-        ))}
-      </div>
-      <TextArea label="What could be better?" value={text} onChange={(v) => (setText(v), setError(""))} rows={4} error={error || undefined} />
-    </Modal>
-  );
-}
-
 /** What the server posts each time: the API body without its dates. */
-export type RecurringPayload = { customerId?: string; supplierId?: string; description?: string; dueInDays: number; lines: unknown[] };
+/** What the form would save, without its date: the server creates it again on each date. */
+export type RecurringPayload = Record<string, unknown> & { lines?: unknown[] };
 
 export function RecurringModal({ kind, template, onClose, defaultName, partyName, amount }: { kind: TxnKind; template?: RecurringPayload; onClose: () => void; defaultName: string; partyName?: string; amount?: number }) {
   const { toast } = useFeedback();
   const { api } = useSession();
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<RecurringTemplate["mode"]>(template ? "SCHEDULED" : "REMINDER");
+  const [autoSend, setAutoSend] = useState(false);
+  const mail = useResource<{ emailReady: boolean }>(kind === "invoice" ? "/api/v1/recurring/options" : null);
   const [error, setError] = useState("");
-  const [form, setForm] = useState({ name: defaultName, interval: "MONTHLY" as RecurringTemplate["interval"], every: "1", startDate: new Date().toISOString().slice(0, 10), endDate: "", daysInAdvance: "0" });
+  const [form, setForm] = useState({ name: defaultName, interval: "MONTHLY" as RecurringTemplate["interval"], every: "1", startDate: isoDay(), endDate: "", daysInAdvance: "0" });
   const v = useValidation();
   const schema = yup.object({
     name: yup.string().trim().required("Name the template").max(80, "Keep the name under 80 characters"),
@@ -945,12 +898,12 @@ export function RecurringModal({ kind, template, onClose, defaultName, partyName
   });
   async function save() {
     if (!(await v.validate(schema, form))) return;
-    if (mode === "SCHEDULED" && !template?.lines.length) return setError("Fill in the form first: choose who it is for and add at least one line.");
+    if (mode !== "REMINDER" && template?.lines && !template.lines.length) return setError("Fill in the form first: choose who it is for and add at least one line.");
     setBusy(true);
     try {
       await api("/api/v1/recurring", {
         method: "POST",
-        body: JSON.stringify({ kind, mode, name: form.name.trim(), interval: form.interval, every: Number(form.every), startDate: form.startDate, endDate: form.endDate, daysInAdvance: Number(form.daysInAdvance), partyName, amount, payload: template ?? null }),
+        body: JSON.stringify({ kind, mode, name: form.name.trim(), interval: form.interval, every: Number(form.every), startDate: form.startDate, endDate: form.endDate, daysInAdvance: Number(form.daysInAdvance), partyName, amount, payload: mode === "REMINDER" ? null : template ?? null, autoSend: mode === "SCHEDULED" && autoSend }),
       });
     } catch (e) {
       setError((e as Error).message);
@@ -1015,15 +968,22 @@ export function RecurringModal({ kind, template, onClose, defaultName, partyName
           <input className="txn-input" inputMode="numeric" value={form.daysInAdvance} onChange={(e) => set("daysInAdvance")(e.target.value)} />
         </TField>
       </div>
+      {kind === "invoice" && mode === "SCHEDULED" ? (
+        <label className="txn-check" style={{ marginTop: 18 }}>
+          <input type="checkbox" checked={autoSend} disabled={!mail.data?.emailReady} onChange={(e) => setAutoSend(e.target.checked)} /> Email each invoice to the customer
+          {mail.data && !mail.data.emailReady ? <span className="muted small">Not available yet: email isn't set up on the server</span> : null}
+        </label>
+      ) : null}
     </Modal>
   );
 }
 
-/** Red banner shown when a save fails (as in the cheque mockup). */
+/** Red banner shown when a save fails . */
 export function ErrorBanner({ message, onClose }: { message: string; onClose?: () => void }) {
+  const ref = useShowError(message);
   if (!message) return null;
   return (
-    <div className="txn-error-banner" role="alert">
+    <div ref={ref} className="txn-error-banner" role="alert">
       <span className="txn-error-icon" aria-hidden="true">
         !
       </span>
@@ -1038,9 +998,10 @@ export function ErrorBanner({ message, onClose }: { message: string; onClose?: (
 }
 
 export function ValidationSummary({ count }: { count: number }) {
+  const ref = useShowError(count ? "shown" : "");
   if (!count) return null;
   return (
-    <div className="txn-error-banner warn" role="alert">
+    <div ref={ref} className="txn-error-banner warn" role="alert">
       <span className="txn-error-icon" aria-hidden="true">
         !
       </span>
@@ -1052,28 +1013,6 @@ export function ValidationSummary({ count }: { count: number }) {
 }
 
 /* ── Company header & document preview ─────────────────── */
-
-const LOGO_KEY = "ee.company.logo";
-
-export function useCompanyLogo() {
-  const [logo, setLogo] = useState<string>(() => {
-    try {
-      return localStorage.getItem(LOGO_KEY) ?? "";
-    } catch {
-      return "";
-    }
-  });
-  function update(dataUrl: string) {
-    setLogo(dataUrl);
-    try {
-      if (dataUrl) localStorage.setItem(LOGO_KEY, dataUrl);
-      else localStorage.removeItem(LOGO_KEY);
-    } catch {
-      // Logo stays for this session only.
-    }
-  }
-  return [logo, update] as const;
-}
 
 /** What this company's own profile says, for documents. Anything not filled in is left out. */
 export function useCompanyContact() {
@@ -1110,31 +1049,15 @@ export function CompanyBlock({ showEmail = true, showEdit = true }: { showEmail?
   );
 }
 
-export function LogoPicker() {
-  const [logo, setLogo] = useCompanyLogo();
-  const input = useRef<HTMLInputElement>(null);
-  const { toast } = useFeedback();
+/** The company's own logo as it prints; it is changed in Invoice design. */
+export function CompanyLogo() {
+  const { logo } = useCompanyLogo();
+  const { can } = useSession();
+  const picture = logo ? <img src={logo} alt="Company logo" /> : <StoreIcon />;
+  if (!can("setup:prepare")) return logo ? <span className="txn-logo">{picture}</span> : null;
   return (
-    <button type="button" className="txn-logo" onClick={() => input.current?.click()} aria-label="Change logo" title="Change logo">
-      {logo ? <img src={logo} alt="Company logo" /> : <StoreIcon />}
-      <span className="txn-logo-edit" aria-hidden="true">
-        ✎
-      </span>
-      <input
-        ref={input}
-        type="file"
-        accept="image/png,image/jpeg,image/webp"
-        hidden
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.target.value = "";
-          if (!f) return;
-          if (f.size > 1024 * 1024) return toast("Logo must be 1 MB or smaller", { error: true });
-          const reader = new FileReader();
-          reader.onload = () => setLogo(String(reader.result));
-          reader.readAsDataURL(f);
-        }}
-      />
+    <button type="button" className="txn-logo" onClick={() => navigate("/settings/form-styles")} aria-label={logo ? "Change logo" : "Add your logo"} title={logo ? "Change logo" : "Add your logo"}>
+      {picture}
     </button>
   );
 }
@@ -1161,8 +1084,6 @@ export function DocPreview({
   lines,
   totals,
   note,
-  accent = "#0077c5",
-  font,
   mode,
 }: {
   docTitle: string;
@@ -1173,18 +1094,19 @@ export function DocPreview({
   lines: PreviewLine[];
   totals: Array<[string, string]>;
   note?: string;
-  accent?: string;
-  font?: string;
   mode: "email" | "pdf";
 }) {
   const contact = useCompanyContact();
-  const [logo] = useCompanyLogo();
+  const { logo } = useCompanyLogo();
+  const style = usePreferences("form-style", { color: "", heading: "" }).values;
+  const accent = String(style.color || "#000000");
+  const heading = (docTitle === "Invoice" && String(style.heading).trim()) || docTitle;
   const total = totals[totals.length - 1]?.[1] ?? "";
   const doc = (
-    <article className="txn-doc" style={{ fontFamily: font, ["--doc-accent" as string]: accent }}>
+    <article className="txn-doc" style={{ ["--doc-accent" as string]: accent }}>
       <header className="txn-doc-head">
         <div>
-          <h2>{docTitle.toUpperCase()}</h2>
+          <h2>{heading.toUpperCase()}</h2>
           <strong>{contact.name.toUpperCase()}</strong>
           {contact.address.map((a) => (
             <div key={a}>{a}</div>

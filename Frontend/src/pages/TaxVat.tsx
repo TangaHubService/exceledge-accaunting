@@ -1,10 +1,10 @@
 import { Printer } from "lucide-react";
 import { useState } from "react";
+import { OpenLink } from "../components/OpenLink";
 import { ExportButtons } from "../components/ExportButtons";
 import { EmptyState, Loadable, PageHeader } from "../components/ui";
 import { useCompany } from "../lib/company";
 import { amount, calendarDate, date, isoDay, moduleLabel } from "../lib/format";
-import { Link } from "../lib/router";
 import { useResource } from "../lib/session";
 import type { VatReport } from "../lib/types";
 import { PeriodFilter, monthStart } from "./WithholdingTax";
@@ -24,7 +24,7 @@ export function TaxVat() {
         back={{ to: "/tax", label: "Tax" }}
         actions={
           <>
-            <ExportButtons path={`/api/v1/tax/reports/vat?from=${from}&to=${to}`} filename={`vat-return-${from}-${to}`} />
+            <ExportButtons path={`/api/v1/tax/reports/vat?from=${from}&to=${to}`} filename={`vat-return-${from}-${to}`} schedule="vat" />
             <button type="button" className="btn" onClick={() => window.print()}>
               <Printer size={16} aria-hidden="true" />
               Print
@@ -95,7 +95,7 @@ export function TaxVat() {
                       <tr key={l.id}>
                         <td className="nowrap">{date(l.date)}</td>
                         <td>
-                          <Link to={`/journals`}>{l.journalNumber}</Link>
+                          <OpenLink to={`JOURNAL:${l.journalId}`}>{l.journalNumber}</OpenLink>
                           {l.description && <span className="sub">{l.description}</span>}
                         </td>
                         <td className="hide-sm">
@@ -140,7 +140,7 @@ export function TaxVat() {
                       <tr key={l.id}>
                         <td className="nowrap">{date(l.date)}</td>
                         <td>
-                          {l.journalNumber}
+                          <OpenLink to={`JOURNAL:${l.journalId}`}>{l.journalNumber}</OpenLink>
                           {l.description && <span className="sub">{l.description}</span>}
                         </td>
                         <td className="hide-sm">

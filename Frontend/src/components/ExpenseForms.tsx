@@ -1,3 +1,4 @@
+import { useTags } from "./txn/tags";
 import { type FormEvent, useState } from "react";
 import { financialAccountOptions, useFinancialAccounts } from "../lib/banking";
 import { isoDay } from "../lib/format";
@@ -12,6 +13,7 @@ export function ExpenseForm({ onClose, onSaved }: { onClose: () => void; onSaved
   const { api } = useSession();
   const categories = useResource<ExpenseCategory[]>("/api/v1/expenses/categories");
   const banks = useFinancialAccounts();
+  const dims = useTags();
   const [form, setForm] = useState({
     expenseDate: isoDay(),
     categoryId: "",
@@ -23,7 +25,8 @@ export function ExpenseForm({ onClose, onSaved }: { onClose: () => void; onSaved
     tax: "",
     financialAccountId: "",
     department: "",
-    branch: "",
+    costCentre: "",
+    project: "",
     receiptReference: "",
     submit: true,
   });
@@ -49,7 +52,9 @@ export function ExpenseForm({ onClose, onSaved }: { onClose: () => void; onSaved
           tax: tax > 0 ? tax : undefined,
           financialAccountId: form.financialAccountId || undefined,
           department: form.department.trim() || undefined,
-          branch: form.branch.trim() || undefined,
+          costCentre: form.costCentre || undefined,
+          project: form.project || undefined,
+          ...dims.body,
           receiptReference: form.receiptReference.trim() || undefined,
           submit: form.submit,
         }),
@@ -108,9 +113,17 @@ export function ExpenseForm({ onClose, onSaved }: { onClose: () => void; onSaved
         <Field label="Department">
           <input className="input" value={form.department} onChange={(e) => set("department")(e.target.value)} />
         </Field>
-        <Field label="Branch">
-          <input className="input" value={form.branch} onChange={(e) => set("branch")(e.target.value)} />
-        </Field>
+        {dims.classesOn ? (
+          <Field label="Class">
+            <Select value={form.costCentre} onChange={set("costCentre")} options={dims.classOptions} />
+          </Field>
+        ) : null}
+        {dims.projectOptions.length > 1 ? (
+          <Field label="Project">
+            <Select value={form.project} onChange={set("project")} options={dims.projectOptions} />
+          </Field>
+        ) : null}
+        {dims.locationSelect ? <Field label="Location">{dims.locationSelect}</Field> : null}
         <Field label="Description" className="span-2">
           <input className="input" value={form.description} onChange={(e) => set("description")(e.target.value)} />
         </Field>

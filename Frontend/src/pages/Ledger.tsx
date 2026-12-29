@@ -1,5 +1,6 @@
 import { Printer } from "lucide-react";
 import { useMemo } from "react";
+import { OpenLink } from "../components/OpenLink";
 import { addDimensionParams, DimensionFilters } from "../components/DimensionFilters";
 import { ExportButtons } from "../components/ExportButtons";
 import { useFeedback } from "../components/feedback";
@@ -8,7 +9,7 @@ import { Select } from "../components/Select";
 import { Badge, EmptyState, Field, Loadable, PageHeader } from "../components/ui";
 import { useCompany } from "../lib/company";
 import { amount, date, drCr, moduleLabel } from "../lib/format";
-import { Link, setQueryParam, useLocation } from "../lib/router";
+import { setQueryParam, useLocation } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 import type { Account, AccountLedger } from "../lib/types";
 import { accountOptions, TYPE_LABELS } from "./Accounts";
@@ -163,9 +164,9 @@ export function Ledger() {
                       <tr key={e.id}>
                         <td className="nowrap">{date(e.transactionDate)}</td>
                         <td className="hide-sm">
-                          <Link to={`/journals?id=${e.journalId}`} className="mono">
+                          <OpenLink to={`JOURNAL:${e.journalId}`} className="mono">
                             {e.journalNumber}
-                          </Link>
+                          </OpenLink>
                         </td>
                         <td>
                           {e.description || <span className="muted">—</span>}

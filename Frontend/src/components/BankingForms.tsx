@@ -15,11 +15,12 @@ import {
 } from "../lib/banking";
 import { useCompany } from "../lib/company";
 import { amount, date, dateTime, isoDay, money } from "../lib/format";
-import { Link, navigate } from "../lib/router";
+import { navigate } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 import type { BankTransaction, Customer, FinancialAccount, FinancialAccountKind, Reconciliation, StatementLine, StatementLineKind, StatementPreview, Supplier } from "../lib/types";
 import { useOpenBills } from "./ApForms";
 import { useOpenInvoices } from "./ArForms";
+import { BookEntries } from "./BookEntries";
 import { useFeedback } from "./feedback";
 import { Footer, FormError, MoneyInput, parseAmount, SummaryRows, useSubmit } from "./forms";
 import { Select, type SelectOption } from "./Select";
@@ -812,8 +813,12 @@ export function TransactionDrawer({ id, onClose, onChanged }: { id: string; onCl
             )}
             <dt>Description</dt>
             <dd>{t.description || "—"}</dd>
-            <dt>Journal</dt>
-            <dd>{t.journalId ? <Link to={`/journals?id=${t.journalId}`}>{t.journalNumber}</Link> : <span className="muted">Nothing posted — the count agreed</span>}</dd>
+            {!t.journalId && (
+              <>
+                <dt>Journal</dt>
+                <dd className="muted">Nothing posted: the count agreed</dd>
+              </>
+            )}
             <dt>Recorded</dt>
             <dd>{dateTime(t.createdAt)}</dd>
           </dl>
@@ -837,6 +842,7 @@ export function TransactionDrawer({ id, onClose, onChanged }: { id: string; onCl
               </div>
             </>
           )}
+          {t.journalId && <BookEntries kind="BANK" id={id} />}
           {reversing && (
             <form id="reverse-form" onSubmit={reverse} style={{ marginTop: 22 }}>
               <div className="form-section-title">Reverse this transaction</div>
@@ -872,7 +878,7 @@ const PREVIEW_STATUS: Record<StatementPreview["lines"][number]["status"], { labe
 export function StatementImportForm({ account, onClose, onSaved }: { account: FinancialAccount; onClose: () => void; onSaved: () => void }) {
   const { api } = useSession();
   const { currency } = useCompany();
-  const [file, setFile] = useState<{ name: string; content: string } | null>(null);
+  const [file, setFile] = useState<{ name: string; content: string; encoding: "text" | "base64" } | null>(null);
   const [dateOrder, setDateOrder] = useState("DMY");
   const [preview, setPreview] = useState<StatementPreview | null>(null);
   const [reading, setReading] = useState(false);
@@ -886,7 +892,7 @@ export function StatementImportForm({ account, onClose, onSaved }: { account: Fi
     setReadError("");
     api<StatementPreview>(`/api/v1/banking/accounts/${account.id}/statements/preview`, {
       method: "POST",
-      body: JSON.stringify({ fileName: file.name, content: file.content, dateOrder }),
+      body: JSON.stringify({ fileName: file.name, content: file.content, encoding: file.encoding, dateOrder }),
     })
       .then((p) => {
         if (live) setPreview(p);
@@ -909,8 +915,13 @@ export function StatementImportForm({ account, onClose, onSaved }: { account: Fi
     setReadError("");
     if (!f) return setFile(null);
     if (f.size > 6_500_000) return setReadError("The file is larger than 6.5 MB. Export a shorter period.");
-    if (/\.(xlsx?|ods)$/i.test(f.name)) return setReadError("Excel files can't be read directly. Save the sheet as CSV and choose that file.");
-    setFile({ name: f.name, content: await f.text() });
+    if (/\.(xls|ods)$/i.test(f.name)) return setReadError("Open this file in Excel, save it as .xlsx or CSV, then choose it again.");
+    if (!/\.xlsx$/i.test(f.name)) return setFile({ name: f.name, content: await f.text(), encoding: "text" });
+    if (f.size > 5_000_000) return setReadError("The Excel file is larger than 5 MB. Export a shorter period.");
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    setFile({ name: f.name, content: btoa(binary), encoding: "base64" });
   }
 
   function submit(e: FormEvent) {
@@ -919,7 +930,7 @@ export function StatementImportForm({ account, onClose, onSaved }: { account: Fi
     void run(async () => {
       const r = await api<{ imported: number; skipped: number; autoMatched: number }>(`/api/v1/banking/accounts/${account.id}/statements`, {
         method: "POST",
-        body: JSON.stringify({ fileName: file.name, content: file.content, dateOrder }),
+        body: JSON.stringify({ fileName: file.name, content: file.content, encoding: file.encoding, dateOrder }),
       });
       return `Imported ${r.imported} line${r.imported === 1 ? "" : "s"}${r.skipped ? `, skipped ${r.skipped}` : ""}. ${r.autoMatched} matched automatically.`;
     });
@@ -931,7 +942,7 @@ export function StatementImportForm({ account, onClose, onSaved }: { account: Fi
   return (
     <Drawer
       title={`Import statement for ${account.name}`}
-      subtitle="CSV, OFX/QFX, QIF or CAMT.053 (ISO 20022 XML) as exported from online banking."
+      subtitle="Excel (.xlsx), CSV, OFX/QFX, QIF or CAMT.053 (ISO 20022 XML) as exported from online banking."
       onClose={onClose}
       wide
       footer={<Footer onCancel={onClose} busy={busy || reading} label={preview ? `Import ${preview.counts.new} line${preview.counts.new === 1 ? "" : "s"}` : "Import"} formId="statement-form" />}
@@ -940,7 +951,7 @@ export function StatementImportForm({ account, onClose, onSaved }: { account: Fi
         <FormError message={error || readError} />
         <div className="form-grid">
           <Field label="Statement file" required className="span-2">
-            <input className="input" type="file" accept=".csv,.txt,.ofx,.qfx,.qif,.xml,.xls,.xlsx" onChange={(e) => void pick(e.target.files?.[0])} required style={{ paddingTop: 6 }} />
+            <input className="input" type="file" accept=".xlsx,.csv,.txt,.ofx,.qfx,.qif,.xml" onChange={(e) => void pick(e.target.files?.[0])} required style={{ paddingTop: 6 }} />
           </Field>
           <Field label="Dates in the file are" hint="Only matters for CSV and QIF dates like 03/04/2026">
             <Select
@@ -961,7 +972,7 @@ export function StatementImportForm({ account, onClose, onSaved }: { account: Fi
             <dl className="report-summary">
               <div>
                 <dt>Format</dt>
-                <dd>{preview.format === "CAMT053" ? "CAMT.053" : preview.format}</dd>
+                <dd>{file?.encoding === "base64" ? "Excel" : preview.format === "CAMT053" ? "CAMT.053" : preview.format}</dd>
               </div>
               {preview.periodStart && (
                 <div>

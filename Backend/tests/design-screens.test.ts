@@ -284,7 +284,11 @@ describe("Projects", () => {
     expect(link.status).toBe(200);
 
     const figures = await request(app).get(`/api/v1/projects/${id}/financials`).set(headers);
-    expect(figures.body.data).toMatchObject({ income: 2000, costs: 750, profit: 1250, budgetRemaining: 4250, budgetUsedPct: 15 });
+    expect(figures.body.data).toMatchObject({ income: 2000, costs: 750, profit: 1250, budgetRemaining: 4250, budgetUsedPct: 15, invoiced: 2000, openInvoices: 2000 });
+    // Part paid: only what is left counts as open.
+    await prisma.arInvoice.update({ where: { id: invoice.body.data.id }, data: { amountPaid: 500 } });
+    expect((await request(app).get("/api/v1/projects/figures").set(headers)).body.data.find((f: { projectId: string }) => f.projectId === id)).toMatchObject({ invoiced: 2000, openInvoices: 1500 });
+    await prisma.arInvoice.update({ where: { id: invoice.body.data.id }, data: { amountPaid: 0 } });
 
     const list = await request(app).get("/api/v1/workspace/transactions").query({ projectId: id }).set(headers);
     expect(list.body.data.rows.map((r: { kind: string }) => r.kind).sort()).toEqual(["bill", "invoice"]);
@@ -330,7 +334,9 @@ describe("Team and time", () => {
   });
 
   it("records single and weekly time and rejects impossible days", async () => {
-    const single = await request(app).post("/api/v1/team/time").set(headers).send({ employeeId: id, date, durationMinutes: 90, billable: true, hourlyRate: 1000 });
+    // Billable time is for a customer.
+    const customerId = (await request(app).post("/api/v1/ar/customers").set(headers).send({ name: "Time Client", customerType: "CREDIT", creditLimit: 1e9 })).body.data.id;
+    const single = await request(app).post("/api/v1/team/time").set(headers).send({ employeeId: id, customerId, date, durationMinutes: 90, billable: true, hourlyRate: 1000 });
     expect(single.status).toBe(201);
     expect(single.body.data.personName).toBe("Ama Uwase");
     const weekly = await request(app)

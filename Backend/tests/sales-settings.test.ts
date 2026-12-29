@@ -6,7 +6,10 @@ import { sentMail } from "../src/lib/mailer";
 import { customerStatementPdf, invoicePdf, statementAgeing } from "../src/modules/print/print.service";
 import { dailyDigest, runFeedbackSurveys } from "../src/modules/ar/sales-settings.service";
 import { runSpreads } from "../src/modules/books/spread.service";
+import { pinToday } from "./clock";
 import { activateCompany, resetCompany } from "./helpers";
+
+pinToday("2026-12-28");
 
 const app = createApp();
 const orgId = 96957;

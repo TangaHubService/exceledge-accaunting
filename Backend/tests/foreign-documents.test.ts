@@ -180,3 +180,16 @@ describe("Supplier prices with VAT inside", () => {
     expect(await errors()).toBe(0);
   });
 });
+
+describe("Voiding a foreign bill", () => {
+  it("posts back exactly what the bill posted, at the bill's own rate", async () => {
+    const s = (await ok(post("/ap/suppliers", { name: "Void Seller", currency: "USD" }))).id;
+    const control = await bal(d.accountsPayableId);
+    const bill = await ok(post("/ap/bills", { supplierId: s, billDate: "2026-02-10", net: 80 }));
+    expect((await bal(d.accountsPayableId)) - control).toBe(-108_000);
+    // Used to post 80 x 1,350 x 1,350.
+    await ok(post(`/ap/bills/${bill.id}/void`, { reason: "Entered twice" }));
+    expect((await bal(d.accountsPayableId)) - control).toBe(0);
+    expect(await errors()).toBe(0);
+  });
+});

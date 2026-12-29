@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { amount } from "../lib/format";
 import { useFeedback } from "./feedback";
 
@@ -42,7 +42,11 @@ export function useSubmit(onDone?: () => void) {
   const { toast } = useFeedback();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The second click of a double click arrives before the button is drawn as disabled.
+  const running = useRef(false);
   async function run(action: () => Promise<string>) {
+    if (running.current) return;
+    running.current = true;
     setBusy(true);
     setError("");
     try {
@@ -52,16 +56,27 @@ export function useSubmit(onDone?: () => void) {
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
   return { busy, error, setError, run };
 }
 
+/** Brings a save error into view: long forms are often scrolled away from where it appears. */
+export function useShowError(message: string) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (message) ref.current?.scrollIntoView({ block: "center" });
+  }, [message]);
+  return ref;
+}
+
 export function FormError({ message }: { message: string }) {
+  const ref = useShowError(message);
   if (!message) return null;
   return (
-    <div className="notice error" role="alert" style={{ marginBottom: 16 }}>
+    <div ref={ref} className="notice error" role="alert" style={{ marginBottom: 16 }}>
       {message}
     </div>
   );

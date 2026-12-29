@@ -227,62 +227,6 @@
 .ee-team-illu { width: min(100%, 340px); }
 .ee-team-illu-svg { width: 100%; height: auto; display: block; }
 
-.ee-team-tips {
-  margin-top: 20px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px 24px;
-  padding: 16px 18px;
-  border: 1px solid #e4e9f0;
-  border-radius: 10px;
-  background: #fff;
-}
-.ee-team-tips-intro {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-.ee-team-tips-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  background: #fff7e6;
-  color: #b54708;
-  flex: none;
-}
-.ee-team-tips-intro h3 {
-  font-size: var(--fs-md);
-  font-weight: 650;
-  color: #0b2a4a;
-}
-.ee-team-tips-intro p {
-  margin-top: 2px;
-  font-size: var(--fs-base);
-  color: #667085;
-}
-.ee-team-tips ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 18px;
-}
-.ee-team-tip-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-base);
-  font-weight: 500;
-  color: var(--ee-blue);
-  text-decoration: none;
-}
-.ee-team-tip-link:hover { text-decoration: underline; }
-
 .ee-team-list .sub { display: block; }
 
 /* Add employee drawer wizard */

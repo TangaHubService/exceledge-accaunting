@@ -24,7 +24,7 @@ async function accountId(code: string) {
 }
 
 async function periodId(sequence: number) {
-  return (await prisma.accountingPeriod.findFirstOrThrow({ where: { financialYear: { companyId }, sequence } })).id;
+  return (await prisma.accountingPeriod.findFirstOrThrow({ where: { financialYear: { companyId, name: "FY 2026" }, sequence } })).id;
 }
 
 async function call(method: "post" | "put", path: string, body: unknown, headers = accountant, status = 200) {

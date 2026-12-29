@@ -1,5 +1,6 @@
 import { roundMoney } from "@exceledge/accounting-domain";
 import { prisma } from "../../lib/prisma";
+import { savedLogo } from "../../lib/jpeg";
 import { pdfDate, pdfMoney, renderPdf, type PdfBlock } from "../../lib/pdf";
 import { companySettings, salesPrefs } from "../../lib/company-settings";
 import { functionalCurrencyOf, money } from "../../lib/documents";
@@ -10,18 +11,23 @@ import * as ap from "../ap/ap.service";
 
 export type PrintedDocument = { filename: string; pdf: Buffer };
 
-/** The issuing company's name and identifiers for a document header. */
-export async function companyHeader(companyId: string) {
-  const company = await prisma.company.findUnique({ where: { id: companyId }, include: { profile: true } });
+/** The issuing company's name, identifiers, logo and colour for a document header. Customers see the contact details chosen for them. */
+export async function companyHeader(companyId: string, forCustomer = false) {
+  const [company, style, contact] = await Promise.all([
+    prisma.company.findUnique({ where: { id: companyId }, include: { profile: true } }),
+    companySettings(companyId, "form-style"),
+    forCustomer ? companySettings(companyId, "company-contact") : ({} as Record<string, unknown>),
+  ]);
+  const chosen = (v: unknown) => (typeof v === "string" ? v.trim().slice(0, 200) : "");
   const p = company?.profile;
   const name = p?.registeredName || p?.tradingName || company?.name || "Company";
   const details = [
     p?.taxIdentificationNumber ? `TIN ${p.taxIdentificationNumber}` : "",
-    p?.operatingAddress || p?.registeredAddress || "",
+    chosen(contact.address) || p?.operatingAddress || p?.registeredAddress || "",
     p?.telephone || "",
-    p?.businessEmail || "",
+    chosen(contact.email) || p?.businessEmail || "",
   ].filter(Boolean);
-  return { name, subtitle: details.join("  |  ") };
+  return { name, subtitle: details.join("  |  "), logo: savedLogo(p?.logoUrl), accent: chosen(style.color) || undefined };
 }
 
 /** Wording the company chose for its invoices; anything unset keeps the standard form. */
@@ -30,13 +36,13 @@ export async function formStyle(companyId: string) {
   const v = (id: string) => ((rows.find((r) => r.recordId === id)?.data as { values?: Record<string, unknown> } | null)?.values ?? {}) as Record<string, unknown>;
   const text = (x: unknown, max: number) => (typeof x === "string" ? x.trim().slice(0, max) : "");
   const style = v("form-style");
-  return { heading: text(style.heading, 40) || "Tax invoice", message: text(style.message, 500), footer: text(style.footer, 120), hideDiscount: style.hideDiscount === true, hideCustomerTin: style.hideCustomerTin === true, instructions: text(v("sales-payments").instructions, 1000) };
+  return { heading: text(style.heading, 40) || "Invoice", message: text(style.message, 500), footer: text(style.footer, 120), hideDiscount: style.hideDiscount === true, hideCustomerTin: style.hideCustomerTin === true, instructions: text(v("sales-payments").instructions, 1000) };
 }
 
 const safeName = (text: string) => text.replace(/[^A-Za-z0-9._-]+/g, "-");
 
 export async function invoicePdf(companyId: string, invoiceId: string): Promise<PrintedDocument> {
-  const [header, invoice, style, custom] = await Promise.all([companyHeader(companyId), ar.getInvoice(companyId, invoiceId), formStyle(companyId), printedFields(companyId, "ArInvoice", invoiceId)]);
+  const [header, invoice, style, custom] = await Promise.all([companyHeader(companyId, true), ar.getInvoice(companyId, invoiceId), formStyle(companyId), printedFields(companyId, "ArInvoice", invoiceId)]);
   // A column is only left out when it has nothing to say.
   const hideDiscount = style.hideDiscount && !invoice.lines.some((l) => money(l.discount));
   const c = invoice.customer;
@@ -96,7 +102,7 @@ export async function invoicePdf(companyId: string, invoiceId: string): Promise<
   if (invoice.estimateId) blocks.push(...(await progressBlocks(companyId, invoice)));
   if (style.instructions) blocks.push({ kind: "space" }, { kind: "text", text: "How to pay", bold: true }, { kind: "text", text: style.instructions });
   if (style.message) blocks.push({ kind: "space" }, { kind: "text", text: style.message });
-  const pdf = renderPdf({ title: header.name, subtitle: header.subtitle, blocks, footer: [`Invoice ${invoice.invoiceNumber}`, style.footer].filter(Boolean).join("  |  ") });
+  const pdf = renderPdf({ title: header.name, subtitle: header.subtitle, logo: header.logo, accent: header.accent, blocks, footer: [`Invoice ${invoice.invoiceNumber}`, style.footer].filter(Boolean).join("  |  ") });
   return { filename: `${safeName(invoice.invoiceNumber)}.pdf`, pdf };
 }
 
@@ -214,12 +220,14 @@ function ageingBlocks(a: Awaited<ReturnType<typeof statementAgeing>>): PdfBlock[
 }
 
 export async function customerStatementPdf(companyId: string, customerId: string, from?: string, to?: string): Promise<PrintedDocument> {
-  const [header, s, prefs] = await Promise.all([companyHeader(companyId), ar.customerPeriodStatement(companyId, customerId, from, to), companySettings(companyId, "sales-statements")]);
+  const [header, s, prefs] = await Promise.all([companyHeader(companyId, true), ar.customerPeriodStatement(companyId, customerId, from, to), companySettings(companyId, "sales-statements")]);
   // Shown unless the company turned it off in Sales settings.
   const ageing = prefs.ageing === false ? [] : ageingBlocks(await statementAgeing(companyId, customerId, s.to));
   const pdf = renderPdf({
     title: header.name,
     subtitle: header.subtitle,
+    logo: header.logo,
+    accent: header.accent,
     blocks: [...statementBlocks(s.customer, s, "Customer statement"), ...ageing],
     footer: `Statement for ${s.customer.name}`,
   });
@@ -231,6 +239,8 @@ export async function supplierStatementPdf(companyId: string, supplierId: string
   const pdf = renderPdf({
     title: header.name,
     subtitle: header.subtitle,
+    logo: header.logo,
+    accent: header.accent,
     blocks: statementBlocks(s.supplier, s, "Supplier statement"),
     footer: `Statement for ${s.supplier.name}`,
   });
@@ -285,7 +295,7 @@ export async function remittancePdf(companyId: string, paymentId: string): Promi
   ];
   const unallocated = money(payment.unallocated);
   if (unallocated > 0) blocks.push({ kind: "text", text: `${pdfMoney(unallocated)} is held on account against future invoices.` });
-  const pdf = renderPdf({ title: header.name, subtitle: header.subtitle, blocks, footer: `Remittance ${payment.paymentNumber}` });
+  const pdf = renderPdf({ title: header.name, subtitle: header.subtitle, logo: header.logo, accent: header.accent, blocks, footer: `Remittance ${payment.paymentNumber}` });
   return { filename: `remittance-${safeName(payment.paymentNumber)}.pdf`, pdf };
 }
 
@@ -337,6 +347,6 @@ export async function whtCertificatePdf(companyId: string, paymentId: string): P
       text: `We certify that ${pdfMoney(withheld)} was withheld from the payment above and is declared and paid to the tax authority${company?.taxSettings?.taxAuthority ? ` (${company.taxSettings.taxAuthority})` : ""} by the payer.`,
     },
   ];
-  const pdf = renderPdf({ title: header.name, subtitle: header.subtitle, blocks, footer: `WHT certificate ${payment.paymentNumber}` });
+  const pdf = renderPdf({ title: header.name, subtitle: header.subtitle, logo: header.logo, accent: header.accent, blocks, footer: `WHT certificate ${payment.paymentNumber}` });
   return { filename: `wht-certificate-${safeName(payment.paymentNumber)}.pdf`, pdf };
 }

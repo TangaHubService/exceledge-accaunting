@@ -1,10 +1,12 @@
+import { tagsOf, useTags } from "../../components/txn/tags";
 import { Calendar, Filter, Printer, Sparkles, SlidersHorizontal, Smartphone, Upload, X } from "lucide-react";
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useFeedback } from "../../components/feedback";
 import { Select } from "../../components/Select";
 import { SupplierFormDrawer } from "../../components/suppliers/SupplierFormDrawer";
 import {
   type CategoryLine,
+  type PartyFields,
   categoryColumns,
   categoryLinesSchema,
   categoryTax,
@@ -34,9 +36,11 @@ import {
   LineGrid,
   Modal,
   PartySelect,
+  type GridColumn,
   type PickedFile,
   readClipboardRows,
   RecurringModal,
+  type RecurringPayload,
   SplitButton,
   TextArea,
   TField,
@@ -77,6 +81,7 @@ import {
 } from "../../lib/txn";
 import type { ApBill, Supplier } from "../../lib/types";
 import { yup } from "../../lib/validation";
+import { usePreferences } from "../../lib/preferences";
 
 /* ── Autofill panel ────────────────────────────────────── */
 
@@ -91,7 +96,7 @@ export function AutofillPanel({
   onRows,
   photos = true,
   accept = ".pdf,.png,.jpg,.jpeg,.heic,.csv,.txt",
-  formats = "PDF, PNG, JPEG, HEIC.",
+  formats = "PDF, PNG, JPEG, HEIC, CSV.",
   showSample = true,
 }: {
   title: string;
@@ -147,8 +152,7 @@ export function AutofillPanel({
       <div className="txn-autofill-head">
         <Sparkles size={24} />
         <strong>{title}</strong>
-        {!photos ? <span className="txn-beta">BETA</span> : null}
-        <button type="button" className="txn-icon sm" aria-label="Close autofill" onClick={onClose}>
+        <button type="button" className="txn-icon sm" aria-label="Close this panel" onClick={onClose}>
           <X size={18} />
         </button>
       </div>
@@ -158,7 +162,7 @@ export function AutofillPanel({
         onDragLeave={() => setOver(false)}
         onDrop={(e) => (e.preventDefault(), setOver(false), void take(e.dataTransfer.files))}
       >
-        <span>{photos ? "Drag and drop documents here, or choose an option to autofill from file." : "Drag and drop a document anywhere in the dotted lines."}</span>
+        <span>{photos ? "Attach the document here and copy its details into the form. A CSV file fills the lines for you." : "Drag and drop a document anywhere in the dotted lines."}</span>
         <span className="muted">Supported formats: {formats}</span>
         <div className="txn-autofill-tiles">
           <button type="button" className={`txn-autofill-tile ${photos ? "" : "wide"}`} onClick={() => fileInput.current?.click()}>
@@ -179,9 +183,9 @@ export function AutofillPanel({
         {showSample ? (
           <div style={{ marginTop: "auto" }}>
             <p style={{ margin: "0 0 8px" }}>
-              Try with
+              Reading PDFs and photos automatically:
               <br />
-              <strong>bills or invoices</strong>
+              <strong>Not available yet</strong>
             </p>
             <BillSketch />
           </div>
@@ -192,11 +196,11 @@ export function AutofillPanel({
       <div className="txn-autofill-foot">
         <span>Review before you save.</span>
         <button type="button" className="txn-link" style={{ justifySelf: "center", textDecoration: "underline" }} onClick={() => setAbout(true)}>
-          About document autofill.
+          About attaching documents.
         </button>
       </div>
       {about ? (
-        <Modal title="About document autofill" onClose={() => setAbout(false)}>
+        <Modal title="About attaching documents" onClose={() => setAbout(false)}>
           <p style={{ margin: 0 }}>Spreadsheets (CSV) with a description and an amount per row fill the lines for you. PDFs and photos are attached to the record so you can copy the details across.</p>
           <p style={{ margin: 0 }}>Always check the supplier, dates and amounts before saving.</p>
         </Modal>
@@ -226,6 +230,7 @@ function BillSketch() {
 
 type CatKind = "bill" | "cheque" | "purchase-order" | "supplier-credit" | "credit-card-credit";
 
+type LastBill = { billNumber: string; lines: Array<{ description: string; accountId: string | null; itemId: string | null; taxCode: string | null; quantity: number; net: number; costCentre: string | null; project: string | null }> };
 type CatForm = {
   party: string;
   email: string;
@@ -301,14 +306,34 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
   const [more, setMore] = useState(false);
   const [inclusive, setInclusive] = useState(false);
 
-  /** Bills, purchase orders and supplier credits carry an Item details grid under the categories, as in QuickBooks. */
-  const hasItems = ITEM_KINDS.includes(kind);
-  const purchaseItems = usePurchaseItemOptions();
+  const billPrefs = usePreferences("expenses-bills", { itemsTable: true, billTags: false, byCustomer: false, billable: false, terms: "" });
+  const automation = usePreferences("adv-automation", { prefill: false });
+  const poPrefs = usePreferences("expenses-po", { use: true });
+  const purchaseOrdersOff = kind === "purchase-order" && poPrefs.loaded && poPrefs.values.use === false;
+  /** Bills, purchase orders and supplier credits carry an Item details grid under the categories, as in QuickBooks, unless Expenses settings hide it. */
+  const hasItems = ITEM_KINDS.includes(kind) && billPrefs.values.itemsTable !== false;
+  const isBill = kind === "bill";
+  const showTags = isBill && billPrefs.values.billTags === true;
+  const byCustomer = isBill && billPrefs.values.byCustomer === true;
+  const billable = byCustomer && billPrefs.values.billable === true;
+  const [tags, setTags] = useState("");
+  const defaultTerms = TERMS.find((t) => t.label === billPrefs.values.terms)?.value;
+  // Default bill terms apply until a supplier with its own terms, or the user, sets them.
+  useEffect(() => {
+    if (isBill && defaultTerms) setForm((f) => (f.terms || f.party ? f : { ...f, terms: defaultTerms, dueDate: addDays(f.date, termDays(defaultTerms)) }));
+  }, [isBill, defaultTerms]);
+  const partyColumns = <R extends PartyFields>(): GridColumn<R>[] => [
+    ...(byCustomer ? [{ key: "customer" as keyof R & string, label: "Customer", kind: "select" as const, options: customers.map((c) => ({ value: c.id, label: c.name })), width: "16%", placeholder: "" }] : []),
+    ...(billable ? [{ key: "billable" as keyof R & string, label: "Billable", kind: "select" as const, options: [{ value: "", label: "No" }, { value: "yes", label: "Yes" }], width: "9%", placeholder: "" }] : []),
+  ];
+  const partyOf = (l: PartyFields) => (byCustomer ? { customerId: l.customer || null, billable: billable && l.billable === "yes" ? true : undefined } : {});
+  const dims = useTags();
+  const purchaseItems = usePurchaseItemOptions(ITEM_KINDS.includes(kind));
   const lineTax = useLineTaxCodes("purchase", form.date);
   const itemLines = hasItems ? form.itemLines ?? [] : [];
   const categorySubtotal = categoryTotal(form.lines);
   const itemSubtotal = productTotal(itemLines);
-  const itemTax = Math.round((productTax(itemLines, lineTax.rates, 0, inclusive) + (hasItems ? categoryTax(form.lines, lineTax.rates, inclusive) : 0)) * 100) / 100;
+  const itemTax = Math.round((productTax(itemLines, lineTax.rates, 0, inclusive) + (ITEM_KINDS.includes(kind) ? categoryTax(form.lines, lineTax.rates, inclusive) : 0)) * 100) / 100;
   const itemsFilled = filledProductLines(itemLines).length > 0;
   const total = Math.round((categorySubtotal + itemSubtotal + (inclusive ? 0 : itemTax)) * 100) / 100;
   const supplier = suppliers.find((s) => s.id === form.party);
@@ -337,6 +362,19 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
       };
     });
     v.clear("party");
+    if (isBill && id && automation.values.prefill === true) void startFromLastBill(id);
+  }
+
+  /** Advanced settings: a new bill starts from the supplier's last one, unless lines are already typed. */
+  async function startFromLastBill(id: string) {
+    const last = await api<LastBill | null>(`/api/v1/ap/suppliers/${id}/last-bill`).catch(() => null);
+    if (!last?.lines.length) return;
+    const isItem = (l: LastBill["lines"][number]) => Boolean(l.itemId && purchaseItems.items.some((i) => i.id === l.itemId));
+    const tags = (l: LastBill["lines"][number]) => ({ costCentre: l.costCentre ?? "", project: l.project ?? "" });
+    const categoryRows = last.lines.filter((l) => !isItem(l)).map((l) => ({ ...emptyCategoryLine(), category: l.accountId ?? "", description: l.description, amount: fmt(l.net), tax: l.taxCode ?? "", ...tags(l) }));
+    const itemRows = last.lines.filter(isItem).map((l) => ({ ...emptyProductLine(), product: `item:${l.itemId}`, description: l.description, qty: String(l.quantity), rate: fmt(l.net / l.quantity), amount: fmt(l.net), tax: l.taxCode ?? "", ...tags(l) }));
+    setForm((f) => (f.party !== id || filledProductLines(f.itemLines ?? []).length || f.lines.some((l) => l.amount) ? f : { ...f, lines: categoryRows.length ? categoryRows : f.lines, itemLines: itemRows.length ? itemRows : f.itemLines }));
+    toast(`Started from bill ${last.billNumber}. Check the amounts before you save.`);
   }
 
   const schema = yup.object({
@@ -370,15 +408,18 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
   });
 
   const accountLines = () =>
-    filledCategoryLines(form.lines).map((l) => ({ accountId: l.category, amount: Math.round(num(l.amount) * 100) / 100, description: (l.description.trim() || categories.find((c) => c.value === l.category)?.label || title).slice(0, 300) }));
+    filledCategoryLines(form.lines).map((l) => ({ accountId: l.category, amount: Math.round(num(l.amount) * 100) / 100, description: (l.description.trim() || categories.find((c) => c.value === l.category)?.label || title).slice(0, 300), ...tagsOf(l) }));
 
   /** Category lines of a bill, credit or order, with their tax. */
   const categoryPayload = () => {
     const filled = filledCategoryLines(form.lines);
-    return accountLines().map((l, i) => ({ description: l.description, quantity: 1, unitPrice: l.amount, accountId: l.accountId, taxCode: filled[i].tax || undefined, taxInclusive: inclusive && filled[i].tax ? true : undefined }));
+    return accountLines().map((l, i) => ({ description: l.description, quantity: 1, unitPrice: l.amount, accountId: l.accountId, ...tagsOf(filled[i]), taxCode: filled[i].tax || undefined, taxInclusive: inclusive && filled[i].tax ? true : undefined, ...(isBill ? partyOf(filled[i]) : {}) }));
   };
 
-  const taxedLines = () => productLinesPayload(itemLines, purchaseItems.options, purchaseItems.items, "purchase").map((l) => ({ ...l, taxInclusive: inclusive && l.taxCode ? true : undefined }));
+  const taxedLines = () => {
+    const filled = filledProductLines(itemLines);
+    return productLinesPayload(itemLines, purchaseItems.options, purchaseItems.items, "purchase").map((l, i) => ({ ...l, taxInclusive: inclusive && l.taxCode ? true : undefined, ...(isBill ? partyOf(filled[i]) : {}) }));
+  };
 
   const billLines = () => [
     ...categoryPayload(),
@@ -394,6 +435,15 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
     }));
   };
 
+  /** The same content without its date, for a recurring template. */
+  const recurringBody = (): RecurringPayload => {
+    const description = form.memo.trim() || undefined;
+    if (kind === "bill") return { supplierId: form.party, description, dueInDays: daysBetween(form.date, form.dueDate), ...dims.body, lines: billLines() };
+    if (kind === "supplier-credit") return { supplierId: form.party, reason: description ?? "Supplier credit", ...dims.body, lines: billLines() };
+    if (kind === "purchase-order") return { supplierId: form.party, shipTo: form.shipping, shipVia: form.shipVia, terms: form.terms, memo: form.memo, note: form.message, ...dims.body, lines: [...categoryPayload(), ...itemPayloadWithIds()] };
+    return { financialAccountId: form.account, method: kind === "cheque" ? "CHEQUE" : "CARD", partyType: payee ? payee.kind.toUpperCase() : undefined, partyName: payee?.name, description: description ?? `${title}${partyName ? ` — ${partyName}` : ""}`, ...dims.body, lines: accountLines() };
+  };
+
   async function post(forApproval: boolean): Promise<{ id: string; number: string; posted: boolean }> {
     const description = form.memo.trim() || undefined;
     switch (kind) {
@@ -406,8 +456,10 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
             billDate: form.date,
             dueDate: form.dueDate || undefined,
             description,
+            ...dims.body,
             lines: billLines(),
             requireApproval: forApproval || undefined,
+            ...(showTags ? { tags: tags.split(",").map((t) => t.trim()).filter(Boolean) } : {}),
           }),
         });
         if (files.length) {
@@ -425,6 +477,7 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
             noteDate: form.date,
             reason: description ?? "Supplier credit",
             description: accountLines().map((l) => l.description).join("; ").slice(0, 500) || undefined,
+            ...dims.body,
             // Each line credits its own expense account, as the bill it reverses debited it.
             lines: billLines(),
           }),
@@ -444,6 +497,7 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
             partyType: payee ? payee.kind.toUpperCase() : undefined,
             partyName: payee?.name,
             description: description ?? `${title}${partyName ? ` — ${partyName}` : ""}`,
+            ...dims.body,
             lines: accountLines(),
           }),
         });
@@ -462,6 +516,7 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
             dueDate: form.dueDate,
             memo: form.memo,
             note: form.message,
+            ...dims.body,
             lines: [
               ...categoryPayload(),
               ...itemPayloadWithIds(),
@@ -481,6 +536,7 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
       return;
     }
     if (!(await v.validate(schema, form))) return;
+    if (!(await dims.confirmMissing([...filledCategoryLines(form.lines), ...filledProductLines(itemLines)]))) return;
     setBusy(true);
     try {
       const result = await post(after === "approval");
@@ -500,6 +556,7 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
       if (after !== "approval") toast(`${title} ${result.number} ${result.posted ? "posted" : "saved"}`);
       if (after === "close" || after === "approval") return navigate(CAT_BACK[kind]);
       setForm(blank());
+      setTags("");
       setFiles([]);
     } catch (e) {
       setError((e as Error).message || "Something's not working. Try refreshing the page and check back.");
@@ -624,19 +681,19 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
       kind={kind as TxnKind}
       brand={kind === "bill" || kind === "cheque"}
       onClose={() => navigate(backTo)}
-      actions={["feedback", "settings", "help", "autofill", "close"]}
-      feedbackLabel="Give feedback"
+      actions={["settings", "help", "autofill", "close"]}
       onSettings={() => navigate("/settings/expenses")}
       autofillOn={autofill}
       onAutofill={() => setAutofill((a) => !a)}
       left={
         autofill ? (
-          <AutofillPanel title={`Autofill this ${title.toLowerCase()}`} onClose={() => setAutofill(false)} onFiles={(fs) => setFiles((cur) => [...cur, ...fs.map((f) => ({ id: `${f.name}-${f.size}-${f.lastModified}`, file: f }))])} onRows={fillRows} />
+          <AutofillPanel title={`Attach to this ${title.toLowerCase()}`} onClose={() => setAutofill(false)} onFiles={(fs) => setFiles((cur) => [...cur, ...fs.map((f) => ({ id: `${f.name}-${f.size}-${f.lastModified}`, file: f }))])} onRows={fillRows} />
         ) : undefined
       }
       footer={footer}
     >
       <ErrorBanner message={error} onClose={() => setError("")} />
+      {purchaseOrdersOff ? <p className="notice-inline" role="alert">Purchase orders are turned off in Expenses settings, so this one can't be saved. Turn them on under Settings, Expenses.</p> : null}
       <ValidationSummary count={v.count} />
       <HeaderBand
         amountLabel={wideBand ? undefined : amountLabel}
@@ -649,7 +706,7 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
               {partyField}
               <BandAmount label={amountLabel} value={rwf(total, currency)} />
             </div>
-            <div className="txn-row" style={{ flexWrap: "nowrap" }}>
+            <div className="txn-row">
               <TField label="Mailing address" className="grow" >
                 <textarea className="txn-textarea addr" value={form.mailing} onChange={(e) => set("mailing", e.target.value)} />
               </TField>
@@ -666,6 +723,13 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
                 <input className="txn-input" value={form.number} onChange={(e) => set("number", e.target.value)} />
               </TField>
             </div>
+            {showTags ? (
+              <div className="txn-row">
+                <TField label="Tags" hint="Separate tags with commas" className="w-md">
+                  <input className="txn-input" aria-label="Tags" maxLength={300} value={tags} onChange={(e) => setTags(e.target.value)} placeholder="site-a, fuel" />
+                </TField>
+              </div>
+            ) : null}
           </>
         ) : kind === "purchase-order" ? (
           <>
@@ -763,15 +827,16 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
         )}
       </HeaderBand>
 
-      {hasItems && lineTax.options ? (
+      {(ITEM_KINDS.includes(kind) && lineTax.options) || dims.field ? (
         <div className="txn-row">
-          <TField label="Amounts are" className="w-md">
+          {dims.field}
+          {ITEM_KINDS.includes(kind) && lineTax.options ? <TField label="Amounts are" className="w-md">
             <Select value={inclusive ? "in" : "ex"} onChange={(x) => setInclusive(x === "in")} options={[{ value: "ex", label: "Exclusive of tax" }, { value: "in", label: "Inclusive of tax" }]} searchable={false} />
-          </TField>
+          </TField> : null}
         </div>
       ) : null}
       <LineGrid
-        columns={categoryColumns(categories, kind !== "cheque", hasItems ? lineTax.options : undefined)}
+        columns={[...categoryColumns(categories, kind !== "cheque", ITEM_KINDS.includes(kind) ? lineTax.options : undefined), ...dims.columns<CategoryLine>(kind !== "cheque"), ...partyColumns<CategoryLine>()]}
         rows={form.lines}
         onChange={(rows) => set("lines", rows)}
         newRow={emptyCategoryLine}
@@ -785,7 +850,7 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
         <>
           <h3 className="txn-section-title">Item details</h3>
           <LineGrid
-            columns={productColumns(purchaseItems.options, purchaseItems.items, { date: false, side: "purchase", taxOptions: lineTax.options })}
+            columns={[...productColumns(purchaseItems.options, purchaseItems.items, { date: false, side: "purchase", taxOptions: lineTax.options }), ...dims.columns<ProductLine>(), ...partyColumns<ProductLine>()]}
             rows={itemLines}
             onChange={(rows) => (set("itemLines", rows), v.clear("lines"))}
             newRow={emptyProductLine}
@@ -793,7 +858,7 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
             errorPrefix="itemLines"
             copy={false}
           />
-          {purchaseItems.options.length === 0 ? <p className="muted">No services or non-stock items yet. Add them under Products and services to pick them here.</p> : null}
+          {purchaseItems.options.length === 0 ? <p className="muted">Nothing to pick yet. Add what you buy under Products and services.</p> : null}
         </>
       ) : null}
       <div style={{ display: "flex", justifyContent: "flex-end", marginTop: hasItems ? 0 : -58, marginBottom: 30, pointerEvents: "none" }}>
@@ -836,7 +901,7 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
           }}
         />
       ) : null}
-      {recurring ? <RecurringModal kind={kind as TxnKind} defaultName={`${partyName || title} recurring`} partyName={partyName || undefined} template={kind === "bill" ? { supplierId: form.party, description: form.memo.trim() || undefined, dueInDays: daysBetween(form.date, form.dueDate), lines: billLines() } : undefined} amount={total} onClose={() => setRecurring(false)} /> : null}
+      {recurring ? <RecurringModal kind={kind as TxnKind} defaultName={`${partyName || title} recurring`} partyName={partyName || undefined} template={recurringBody()} amount={total} onClose={() => setRecurring(false)} /> : null}
       {preview ? (
         <Modal
           title="Print preview"
@@ -942,15 +1007,14 @@ export function ItemReceiptForm() {
       kind="item-receipt"
       brand={false}
       onClose={() => navigate("/inventory")}
-      actions={["feedback", "help", "close"]}
-      feedbackLabel="Give feedback"
+      actions={["help", "close"]}
       left={
         autofill ? (
           <AutofillPanel
-            title="Autofill this item receipt"
+            title="Fill in this item receipt"
             photos={false}
             showSample={false}
-            formats="PDF, PNG, JPEG."
+            formats="PDF, PNG, JPEG, CSV."
             accept=".pdf,.png,.jpg,.jpeg,.csv"
             onClose={() => setAutofill(false)}
             onFiles={(fs) => setFiles((cur) => [...cur, ...fs.map((f) => ({ id: `${f.name}-${f.size}`, file: f }))])}

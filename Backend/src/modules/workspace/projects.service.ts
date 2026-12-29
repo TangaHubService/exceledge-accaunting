@@ -1,5 +1,5 @@
 import { roundMoney } from "@exceledge/accounting-domain";
-import type { Prisma } from "@prisma/client";
+import type { AccountType, Prisma, Project } from "@prisma/client";
 import { z } from "zod";
 import { type Actor, clientId, HttpError, notFound, optionalDay, optionalText, toDate } from "../../lib/http";
 import { inTransaction, prisma } from "../../lib/prisma";
@@ -94,11 +94,20 @@ export async function deleteProject(companyId: string, id: string, actor: Actor)
 
 /* ── Tagging records to a project ─────────────────────────────────────────────── */
 
+const PROFIT_TYPES: AccountType[] = ["INCOME", "EXPENSE", "COST_OF_SALES", "OTHER_INCOME", "OTHER_EXPENSE"];
+const VOID_TYPES = ["ArInvoiceVoid", "ApBillVoid", "ExpenseReversal", "ArRefundReversal", "BankTransactionReversal"];
+
 /** Screen kinds that have a posted journal, and where to find it. */
 const JOURNAL_SOURCES: Record<string, (companyId: string, id: string) => Promise<{ journalId?: string | null } | null>> = {
   invoice: (companyId, id) => prisma.arInvoice.findFirst({ where: { id, companyId }, select: { journalId: true } }),
   bill: (companyId, id) => prisma.apBill.findFirst({ where: { id, companyId }, select: { journalId: true } }),
   expense: (companyId, id) => prisma.expense.findFirst({ where: { id, companyId }, select: { journalId: true } }),
+  "credit-note": (companyId, id) => prisma.arCreditNote.findFirst({ where: { id, companyId }, select: { journalId: true } }),
+  "supplier-credit": (companyId, id) => prisma.apCreditNote.findFirst({ where: { id, companyId }, select: { journalId: true } }),
+  cheque: (companyId, id) => prisma.bankTransaction.findFirst({ where: { id, companyId }, select: { journalId: true } }),
+  "bank-deposit": (companyId, id) => prisma.bankTransaction.findFirst({ where: { id, companyId }, select: { journalId: true } }),
+  "credit-card-credit": (companyId, id) => prisma.bankTransaction.findFirst({ where: { id, companyId }, select: { journalId: true } }),
+  "refund-receipt": (companyId, id) => prisma.bankTransaction.findFirst({ where: { id, companyId }, select: { journalId: true } }),
   journal: async (companyId, id) => {
     const j = await prisma.journal.findFirst({ where: { id, companyId }, select: { id: true } });
     return j && { journalId: j.id };
@@ -115,17 +124,11 @@ const SOURCE_EXISTS: Record<string, (companyId: string, id: string) => Promise<u
   "purchase-order": (companyId, id) => prisma.commercialDocument.findFirst({ where: { id, companyId, kind: "PURCHASE_ORDER" } }),
   payment: (companyId, id) => prisma.arReceipt.findFirst({ where: { id, companyId } }),
   "bill-payment": (companyId, id) => prisma.apPayment.findFirst({ where: { id, companyId } }),
-  "credit-note": (companyId, id) => prisma.arCreditNote.findFirst({ where: { id, companyId } }),
-  "supplier-credit": (companyId, id) => prisma.apCreditNote.findFirst({ where: { id, companyId } }),
   "item-receipt": (companyId, id) => prisma.itemReceipt.findFirst({ where: { id, companyId } }),
   "inventory-adjustment": (companyId, id) => prisma.inventoryAdjustment.findFirst({ where: { id, companyId } }),
-  cheque: (companyId, id) => prisma.bankTransaction.findFirst({ where: { id, companyId } }),
-  "bank-deposit": (companyId, id) => prisma.bankTransaction.findFirst({ where: { id, companyId } }),
   transfer: (companyId, id) => prisma.bankTransaction.findFirst({ where: { id, companyId } }),
-  "credit-card-credit": (companyId, id) => prisma.bankTransaction.findFirst({ where: { id, companyId } }),
   "credit-card-payment": (companyId, id) => prisma.bankTransaction.findFirst({ where: { id, companyId } }),
   "sales-receipt": (companyId, id) => prisma.arInvoice.findFirst({ where: { id, companyId } }),
-  "refund-receipt": (companyId, id) => prisma.bankTransaction.findFirst({ where: { id, companyId } }),
 };
 
 /** Screen kinds that are really another record, so tagging reaches its journal. */
@@ -134,13 +137,25 @@ const SAME_RECORD_AS: Record<string, string> = { "sales-receipt": "invoice" };
 export const linkBody = z.object({ links: z.array(z.object({ kind: z.string().min(1).max(40), sourceId: z.string().min(1).max(64) })).min(1).max(200) });
 
 /** Income and expense lines carry the project so its profit comes from the GL; balance-sheet lines don't. */
-async function tagJournal(companyId: string, kind: string, sourceId: string, code: string | null) {
+/**
+ * `from` is the tag being replaced: lines given their own project on the form keep it. The ledger rows carry the
+ * same tag, since reports read them, and so does a reversal already posted.
+ */
+async function tagJournal(companyId: string, kind: string, sourceId: string, code: string | null, from: string | null) {
   const source = await JOURNAL_SOURCES[SAME_RECORD_AS[kind] ?? kind]?.(companyId, sourceId);
   if (!source?.journalId) return;
-  await prisma.journalLine.updateMany({
-    where: { journalId: source.journalId, journal: { companyId }, account: { type: { in: ["INCOME", "EXPENSE", "COST_OF_SALES", "OTHER_INCOME", "OTHER_EXPENSE"] } } },
-    data: { project: code },
-  });
+  const main = await prisma.journal.findFirst({ where: { id: source.journalId, companyId }, select: { id: true, reversedJournalId: true, sourceDocumentId: true } });
+  if (!main) return;
+  // Voiding a document posts its reversal under the same source document.
+  const voids = main.sourceDocumentId ? await prisma.journal.findMany({ where: { companyId, sourceDocumentId: main.sourceDocumentId, OR: [{ sourceDocumentType: { in: VOID_TYPES } }, { sourceModule: "INVENTORY" }] }, select: { id: true } }) : [];
+  const where = {
+    journalId: { in: [main.id, ...(main.reversedJournalId ? [main.reversedJournalId] : []), ...voids.map((v) => v.id)] },
+    journal: { companyId },
+    account: { type: { in: PROFIT_TYPES } },
+    ...(code === null ? { project: from } : { OR: [{ project: null }, ...(from ? [{ project: from }] : [])] }),
+  };
+  await prisma.journalLine.updateMany({ where, data: { project: code } });
+  await prisma.glEntry.updateMany({ where, data: { project: code } });
 }
 
 export async function linkTransactions(companyId: string, projectId: string, links: z.infer<typeof linkBody>["links"], actor: Actor) {
@@ -150,12 +165,13 @@ export async function linkTransactions(companyId: string, projectId: string, lin
       const exists = SOURCE_EXISTS[kind];
       if (!exists) throw new Error(`Records of type ${kind} can't be tagged to a project`);
       if (!(await exists(companyId, sourceId))) throw notFound(`${kind} record`);
+      const previous = await prisma.projectLink.findFirst({ where: { companyId, kind, sourceId }, include: { project: { select: { code: true } } } });
       await prisma.projectLink.upsert({
         where: { companyId_kind_sourceId: { companyId, kind, sourceId } },
         create: { companyId, projectId, kind, sourceId },
         update: { projectId },
       });
-      await tagJournal(companyId, kind, sourceId, project.code);
+      await tagJournal(companyId, kind, sourceId, project.code, previous?.project.code ?? null);
     }
     await audit(companyId, actor, "LINK", "Project", projectId, { links });
     return { linked: links.length };
@@ -164,52 +180,77 @@ export async function linkTransactions(companyId: string, projectId: string, lin
 
 export async function unlinkTransaction(companyId: string, projectId: string, kind: string, sourceId: string, actor: Actor) {
   return inTransaction(async () => {
-    await getProject(companyId, projectId);
+    const project = await getProject(companyId, projectId);
     const removed = await prisma.projectLink.deleteMany({ where: { companyId, projectId, kind, sourceId } });
-    if (removed.count) await tagJournal(companyId, kind, sourceId, null);
+    if (removed.count) await tagJournal(companyId, kind, sourceId, null, project.code);
     await audit(companyId, actor, "UNLINK", "Project", projectId, { kind, sourceId });
     return { removed: removed.count };
   });
 }
 
-/** Actual income and costs from posted GL lines, budget use, and estimates from documents that don't post. */
-export async function projectFinancials(companyId: string, id: string) {
-  const project = await getProject(companyId, id);
-  const lines = await prisma.journalLine.findMany({
-    where: { project: project.code, journal: { companyId, status: "POSTED" } },
-    select: { debit: true, credit: true, account: { select: { type: true } } },
+/**
+ * Actual income and costs from posted ledger lines (before tax), and estimates from documents that don't post.
+ * Labour is hours at each person's cost per hour: a management figure that is never posted, shown only to people who
+ * may see pay.
+ */
+async function figuresOf(companyId: string, projects: Project[], showLabour: boolean) {
+  const ids = projects.map((p) => p.id);
+  const [ledger, accounts, documents, time, links] = await Promise.all([
+    prisma.glEntry.groupBy({ by: ["project", "accountId"], where: { companyId, project: { in: projects.map((p) => p.code) }, account: { type: { in: PROFIT_TYPES } } }, _sum: { debit: true, credit: true } }),
+    prisma.account.findMany({ where: { companyId, type: { in: PROFIT_TYPES } }, select: { id: true, type: true } }),
+    prisma.commercialDocument.groupBy({ by: ["projectId", "kind"], where: { companyId, projectId: { in: ids }, status: { notIn: ["VOID", "DECLINED", "CONVERTED"] } }, _sum: { net: true } }),
+    prisma.timeActivity.findMany({ where: { companyId, projectId: { in: ids } }, select: { projectId: true, durationMinutes: true, costRate: true, employeeId: true, personName: true } }),
+    prisma.projectLink.findMany({ where: { companyId, projectId: { in: ids }, kind: { in: ["invoice", "sales-receipt"] } }, select: { projectId: true, sourceId: true } }),
+  ]);
+  const invoices = new Map(
+    (await prisma.arInvoice.findMany({ where: { companyId, status: "POSTED", id: { in: links.map((l) => l.sourceId) } }, select: { id: true, net: true, gross: true, amountPaid: true, amountCredited: true, exchangeRate: true } })).map((i) => [i.id, i]),
+  );
+  const type = new Map(accounts.map((a) => [a.id, a.type]));
+  return projects.map((project) => {
+    let income = 0;
+    let costs = 0;
+    for (const g of ledger) {
+      if (g.project !== project.code) continue;
+      const net = Number(g._sum.credit ?? 0) - Number(g._sum.debit ?? 0);
+      if (type.get(g.accountId) === "INCOME" || type.get(g.accountId) === "OTHER_INCOME") income += net;
+      else costs -= net;
+    }
+    const estimated = (kinds: string[]) => roundMoney(documents.filter((d) => d.projectId === project.id && kinds.includes(d.kind)).reduce((sum, d) => sum + Number(d._sum.net ?? 0), 0));
+    const own = time.filter((t) => t.projectId === project.id);
+    const billed = [...new Set(links.filter((l) => l.projectId === project.id).map((l) => l.sourceId))].flatMap((id) => invoices.get(id) ?? []);
+    const cost = (t: (typeof time)[number]) => (t.costRate == null ? 0 : (Number(t.costRate) * t.durationMinutes) / 60);
+    const labourByPerson = [...new Set(own.map((t) => t.personName))].sort().map((name) => {
+      const rows = own.filter((t) => t.personName === name);
+      return { name, minutes: rows.reduce((sum, t) => sum + t.durationMinutes, 0), cost: rows.some((t) => t.costRate != null) ? roundMoney(rows.reduce((sum, t) => sum + cost(t), 0)) : null };
+    });
+    const labourCost = roundMoney(own.reduce((sum, t) => sum + cost(t), 0));
+    const budget = project.budget === null ? null : Number(project.budget);
+    return {
+      projectId: project.id,
+      code: project.code,
+      income: roundMoney(income),
+      costs: roundMoney(costs),
+      profit: roundMoney(income - costs),
+      /** Invoices tagged to the project, in the functional currency: what was invoiced before tax, and what is still unpaid. */
+      invoiced: roundMoney(billed.reduce((sum, i) => sum + Number(i.net) * Number(i.exchangeRate), 0)),
+      openInvoices: roundMoney(billed.reduce((sum, i) => sum + (Number(i.gross) - Number(i.amountPaid) - Number(i.amountCredited)) * Number(i.exchangeRate), 0)),
+      estimatedIncome: estimated(["ESTIMATE", "PROPOSAL"]),
+      estimatedCosts: estimated(["PURCHASE_ORDER"]),
+      timeMinutes: own.reduce((sum, t) => sum + t.durationMinutes, 0),
+      ...(showLabour ? { labourCost, labourByPerson, profitAfterLabour: roundMoney(income - costs - labourCost), uncostedMinutes: own.filter((t) => t.employeeId && t.costRate == null).reduce((sum, t) => sum + t.durationMinutes, 0) } : {}),
+      budget,
+      budgetRemaining: budget === null ? null : roundMoney(budget - costs),
+      budgetUsedPct: budget ? Math.round((costs / budget) * 1000) / 10 : null,
+    };
   });
-  let income = 0;
-  let costs = 0;
-  for (const line of lines) {
-    const type = line.account.type;
-    const debit = Number(line.debit);
-    const credit = Number(line.credit);
-    if (type === "OTHER_INCOME" || type === "INCOME") income += credit - debit;
-    else if (type === "EXPENSE" || type === "COST_OF_SALES" || type === "OTHER_EXPENSE") costs += debit - credit;
-  }
-  const documents = await prisma.commercialDocument.findMany({
-    where: { companyId, projectId: id, status: { notIn: ["VOID", "DECLINED", "CONVERTED"] } },
-    select: { kind: true, total: true },
-  });
-  const estimatedIncome = documents.filter((d) => d.kind === "ESTIMATE" || d.kind === "PROPOSAL").reduce((sum, d) => sum + Number(d.total), 0);
-  const estimatedCosts = documents.filter((d) => d.kind === "PURCHASE_ORDER").reduce((sum, d) => sum + Number(d.total), 0);
-  const time = await prisma.timeActivity.aggregate({ where: { companyId, projectId: id }, _sum: { durationMinutes: true } });
-  const budget = project.budget === null ? null : Number(project.budget);
-  return {
-    projectId: id,
-    code: project.code,
-    income: roundMoney(income),
-    costs: roundMoney(costs),
-    profit: roundMoney(income - costs),
-    estimatedIncome: roundMoney(estimatedIncome),
-    estimatedCosts: roundMoney(estimatedCosts),
-    timeMinutes: time._sum.durationMinutes ?? 0,
-    budget,
-    budgetRemaining: budget === null ? null : roundMoney(budget - costs),
-    budgetUsedPct: budget ? Math.round((costs / budget) * 1000) / 10 : null,
-  };
 }
+
+export async function projectFinancials(companyId: string, id: string, showLabour = false) {
+  return (await figuresOf(companyId, [await getProject(companyId, id)], showLabour))[0];
+}
+
+/** The figures of every project at once, for the project list and reports. */
+export const allProjectFigures = async (companyId: string, showLabour = false) => figuresOf(companyId, await prisma.project.findMany({ where: { companyId } }), showLabour);
 
 /* ── Tasks ────────────────────────────────────────────────────────────────────── */
 

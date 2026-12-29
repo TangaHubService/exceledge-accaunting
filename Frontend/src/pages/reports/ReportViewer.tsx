@@ -1,68 +1,35 @@
 import { Download, Printer } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { EmailRegularly } from "../../components/ExportButtons";
+import { OpenLink } from "../../components/OpenLink";
 import { useFeedback } from "../../components/feedback";
 import { Modal } from "../../components/reports/kit";
 import { EmptyState, ErrorState, PageHeader, SkeletonRows } from "../../components/ui";
 import { useCompany } from "../../lib/company";
-import { amount, date, humanize, isoDay } from "../../lib/format";
+import { amount, date, dateTime, humanize, isoDay } from "../../lib/format";
+import type { Prefs } from "../../lib/preferences";
+import { lookClass, lookFigure, useReportLook } from "../../lib/report-look";
 import { type CustomReport, downloadCsv, monthLong, type MonthFigures, reportNameFor, useMonthlyFigures, useYearMonths } from "../../lib/reports";
 import { Link, useLocation } from "../../lib/router";
 import { useResource, useSession } from "../../lib/session";
 import { newId, readLocal, saveLocal, TERMS } from "../../lib/txn";
-import type { Account, ApBill, ArInvoiceList, Customer, Supplier } from "../../lib/types";
+import type { Account, Supplier } from "../../lib/types";
 import { accountMeta, BALANCE_SHEET, naturalBalance } from "../Accounts";
 
 type Row = Record<string, unknown>;
 type Col = { key: string; label: string; kind?: "money" | "date" | "text" };
-type Built = { columns: Col[]; rows: Row[]; dateKey?: string; total?: boolean };
+type Built = {
+  /** What a row leads to: a document, or a page such as the customer or the account. */
+  open?: (r: Row) => string | undefined;
+  columns: Col[]; rows: Row[]; dateKey?: string; total?: boolean };
 
-const INVOICES = "/api/v1/ar/invoices?status=ALL&pageSize=500";
-const OPEN_INVOICES = "/api/v1/ar/invoices?status=OPEN&pageSize=500";
-const OVERDUE_INVOICES = "/api/v1/ar/invoices?status=OVERDUE&pageSize=500";
 const CUSTOMERS = "/api/v1/ar/customers";
 const SUPPLIERS = "/api/v1/ap/suppliers";
-const BILLS = "/api/v1/ap/bills";
 
-const invoiceCols: Col[] = [
-  { key: "invoiceDate", label: "Date", kind: "date" },
-  { key: "invoiceNumber", label: "Invoice" },
-  { key: "customerName", label: "Customer" },
-  { key: "dueDate", label: "Due date", kind: "date" },
-  { key: "gross", label: "Amount", kind: "money" },
-  { key: "paid", label: "Received", kind: "money" },
-  { key: "outstanding", label: "Open balance", kind: "money" },
-];
-const fromInvoices = (d: unknown) => (d as ArInvoiceList).rows as unknown as Row[];
-
-function groupByCustomer(d: unknown): Row[] {
-  const out = new Map<string, Row & { customer: string; invoices: number; gross: number; net: number; outstanding: number }>();
-  for (const i of (d as ArInvoiceList).rows) {
-    const r = out.get(i.customerName) ?? { customer: i.customerName, invoices: 0, gross: 0, net: 0, outstanding: 0 };
-    r.invoices += 1;
-    r.gross += i.gross;
-    r.net += i.net;
-    r.outstanding += i.outstanding;
-    out.set(i.customerName, r);
-  }
-  return [...out.values()].sort((a, b) => b.net - a.net);
-}
+const toCustomer = (r: Row) => (r.customerId || r.id ? `/customers/${r.customerId ?? r.id}` : undefined);
 
 /** Pulls rows out of the list shapes the API returns, for the type-driven custom reports. */
 const anyRows = (d: unknown): Row[] => (Array.isArray(d) ? (d as Row[]) : (((d as { rows?: Row[]; items?: Row[] })?.rows ?? (d as { items?: Row[] })?.items ?? []) as Row[]));
-
-function autoColumns(rows: Row[]): Col[] {
-  const first = rows[0];
-  if (!first) return [];
-  return Object.keys(first)
-    .filter((k) => !/id$/i.test(k) && ["string", "number"].includes(typeof first[k]))
-    .slice(0, 7)
-    .map((key) => ({
-      key,
-      label: humanize(key.replace(/([a-z])([A-Z])/g, "$1_$2")),
-      kind: /date/i.test(key) ? ("date" as const) : typeof first[key] === "number" ? ("money" as const) : ("text" as const),
-    }));
-}
-
 
 const accountListCols: Col[] = [
   { key: "code", label: "No." },
@@ -84,6 +51,7 @@ function accountListRows(accounts: Account[]): Row[] {
     .map((a) => {
       const meta = accountMeta(a);
       return {
+        id: a.id,
         code: a.code,
         account: fullName(a),
         type: meta.accountType,
@@ -98,64 +66,19 @@ function accountListRows(accounts: Account[]): Row[] {
 type Source = { title?: string; path: string; build: (data: unknown) => Built };
 
 const SOURCES: Record<string, Source> = {
-  "invoice-list": { path: INVOICES, build: (d) => ({ columns: invoiceCols, rows: fromInvoices(d), dateKey: "invoiceDate", total: true }) },
-  "open-invoices": { path: OPEN_INVOICES, build: (d) => ({ columns: invoiceCols, rows: fromInvoices(d), dateKey: "invoiceDate", total: true }) },
-  "invoices-and-received-payments": { path: INVOICES, build: (d) => ({ columns: invoiceCols, rows: fromInvoices(d).filter((r) => Number(r.paid) > 0), dateKey: "invoiceDate", total: true }) },
-  "collections-report": { path: OVERDUE_INVOICES, build: (d) => ({ columns: invoiceCols, rows: fromInvoices(d), dateKey: "dueDate", total: true }) },
-  "customer-balance-detail": { path: OPEN_INVOICES, build: (d) => ({ columns: [invoiceCols[2], ...invoiceCols.filter((c) => c.key !== "customerName")], rows: fromInvoices(d).sort((a, b) => String(a.customerName).localeCompare(String(b.customerName))), dateKey: "invoiceDate", total: true }) },
-  "customer-balance-summary": {
-    path: CUSTOMERS,
-    build: (d) => ({
-      columns: [{ key: "code", label: "Code" }, { key: "name", label: "Customer" }, { key: "balance", label: "Balance", kind: "money" }],
-      rows: (d as Customer[]).map((c) => ({ code: c.code, name: c.name, balance: Number(c.balance) })),
-      total: true,
-    }),
-  },
   "customer-contact-list": {
     path: CUSTOMERS,
     build: (d) => ({
       columns: [{ key: "name", label: "Customer" }, { key: "telephone", label: "Phone" }, { key: "email", label: "Email" }, { key: "physicalAddress", label: "Address" }],
+      open: toCustomer,
       rows: d as unknown as Row[],
-    }),
-  },
-  "income-by-customer-summary": {
-    path: INVOICES,
-    build: (d) => ({
-      columns: [{ key: "customer", label: "Customer" }, { key: "invoices", label: "Invoices" }, { key: "net", label: "Income", kind: "money" }, { key: "outstanding", label: "Open balance", kind: "money" }],
-      rows: groupByCustomer(d),
-      total: true,
-    }),
-  },
-  "profit-and-loss-by-customer": {
-    path: INVOICES,
-    build: (d) => ({
-      columns: [{ key: "customer", label: "Customer" }, { key: "net", label: "Income", kind: "money" }],
-      rows: groupByCustomer(d),
-      total: true,
-    }),
-  },
-  "purchase-list": {
-    path: BILLS,
-    build: (d) => ({
-      columns: [{ key: "billDate", label: "Date", kind: "date" }, { key: "billNumber", label: "Bill" }, { key: "supplierName", label: "Vendor" }, { key: "dueDate", label: "Due date", kind: "date" }, { key: "gross", label: "Amount", kind: "money" }, { key: "outstanding", label: "Open balance", kind: "money" }],
-      rows: d as unknown as Row[],
-      dateKey: "billDate",
-      total: true,
-    }),
-  },
-  "transaction-list-by-vendor": {
-    path: BILLS,
-    build: (d) => ({
-      columns: [{ key: "supplierName", label: "Vendor" }, { key: "billDate", label: "Date", kind: "date" }, { key: "billNumber", label: "Bill" }, { key: "gross", label: "Amount", kind: "money" }, { key: "paid", label: "Paid", kind: "money" }],
-      rows: [...(d as ApBill[])].sort((a, b) => a.supplierName.localeCompare(b.supplierName)) as unknown as Row[],
-      dateKey: "billDate",
-      total: true,
     }),
   },
   "vendor-phone-list": {
     path: SUPPLIERS,
     build: (d) => ({
       columns: [{ key: "name", label: "Vendor" }, { key: "contactPerson", label: "Contact" }, { key: "telephone", label: "Phone" }, { key: "email", label: "Email" }],
+      open: (r) => `/suppliers/${r.id}`,
       rows: d as Supplier[] as unknown as Row[],
     }),
   },
@@ -166,26 +89,23 @@ const SOURCES: Record<string, Source> = {
       rows: anyRows((d as { lines: Row[] }).lines),
     }),
   },
-  "expense-list": { title: "Expenses", path: "/api/v1/expenses?pageSize=200", build: (d) => { const rows = anyRows(d); return { columns: autoColumns(rows), rows, dateKey: "expenseDate" }; } },
-  "journal-entries": { title: "Journal entries", path: "/api/v1/journals", build: (d) => { const rows = anyRows(d); return { columns: autoColumns(rows), rows }; } },
-  "banking-transactions": { title: "Banking transactions", path: "/api/v1/banking/transactions?pageSize=200", build: (d) => { const rows = anyRows(d); return { columns: autoColumns(rows), rows }; } },
   // QuickBooks Account List: active accounts as "Parent:Child", with balances on balance sheet accounts only.
-  "account-list": { title: "Account List", path: "/api/v1/coa?isActive=true", build: (d) => ({ columns: accountListCols, rows: accountListRows(d as Account[]) }) },
+  "account-list": { title: "Account List", path: "/api/v1/coa?isActive=true", build: (d) => ({ open: (r) => `/ledger?account=${r.id}`, columns: accountListCols, rows: accountListRows(d as Account[]) }) },
 };
 
-function Table({ built, title }: { built: Built; title: string }) {
+function Table({ built, title, look }: { built: Built; title: string; look: Prefs }) {
   const { currency } = useCompany();
   const cell = (c: Col, r: Row) => {
     const v = r[c.key];
-    if (v === null || v === undefined || v === "") return "—";
-    if (c.kind === "money") return amount(Number(v), 2);
+    if (c.kind === "money" || v === null || v === undefined || v === "") return lookFigure(look, v);
     if (c.kind === "date") return date(String(v));
     return String(v);
   };
+  const linkKey = (built.columns.find((c) => /number$|^number$|^invoice$|^account$|^name$/i.test(c.key)) ?? built.columns[0])?.key;
   if (!built.rows.length) return <EmptyState title="Nothing to show for this report" body="Try a wider date range, or post some transactions first." />;
   return (
     <div className="rp-table-wrap">
-      <table className="rp-table rp-table-report" aria-label={title}>
+      <table className={`rp-table rp-table-report ${lookClass(look)}`} aria-label={title}>
         <thead>
           <tr>
             {built.columns.map((c) => (
@@ -198,11 +118,15 @@ function Table({ built, title }: { built: Built; title: string }) {
         <tbody>
           {built.rows.map((r, i) => (
             <tr key={i}>
-              {built.columns.map((c) => (
-                <td key={c.key} className={c.kind === "money" ? "num" : undefined}>
-                  {cell(c, r)}
-                </td>
-              ))}
+              {built.columns.map((c) => {
+                // The number leads to its document; a report without one uses its first column.
+                const to = c.key === linkKey ? built.open?.(r) : undefined;
+                return (
+                  <td key={c.key} className={c.kind === "money" ? "num" : undefined}>
+                    {to ? <OpenLink to={to}>{cell(c, r)}</OpenLink> : cell(c, r)}
+                  </td>
+                );
+              })}
             </tr>
           ))}
         </tbody>
@@ -211,7 +135,7 @@ function Table({ built, title }: { built: Built; title: string }) {
             <tr>
               {built.columns.map((c, i) => (
                 <td key={c.key} className={c.kind === "money" ? "num" : undefined}>
-                  {i === 0 ? `Total (${currency})` : c.kind === "money" ? amount(built.rows.reduce((s, r) => s + Number(r[c.key] ?? 0), 0), 2) : ""}
+                  {i === 0 ? `Total (${currency})` : c.kind === "money" ? lookFigure(look, built.rows.reduce((s, r) => s + Number(r[c.key] ?? 0), 0)) : ""}
                 </td>
               ))}
             </tr>
@@ -264,17 +188,22 @@ function pnlBuilt(rows: MonthFigures[], mode: "month" | "quarter" | "percent"): 
 
 /** Built by the server, with their own columns and dates. */
 const DETAIL = new Set([
+  "invoice-list", "open-invoices", "invoices-and-received-payments", "collections-report", "customer-balance-detail", "customer-balance-summary", "income-by-customer-summary", "profit-and-loss-by-customer", "purchase-list", "transaction-list-by-vendor", "expense-list", "journal-entries", "banking-transactions",
   "estimates-by-customer", "open-purchase-order-list", "open-purchase-order-detail", "sales-by-product-service-detail", "sales-by-product-service-summary", "sales-by-customer-type-detail",
-  "product-item-profitability-by-customer", "project-profitability-summary", "time-activities-by-employee-detail", "recent-edited-time-activities", "time-summary-by-pay-type", "unbilled-time", "unbilled-charges", "statement-list",
+  "profit-and-loss-by-class", "profit-and-loss-by-location", "profit-and-loss-by-project",
+  "product-item-profitability-by-customer", "project-profitability-summary", "time-activities-by-employee-detail", "recent-edited-time-activities", "time-summary-by-pay-type", "unbilled-time", "billed-time", "time-by-customer", "customer-profitability", "unbilled-charges", "statement-list",
 ]);
 const CASH_BASIS = "profit-and-loss-cash-basis";
 type DetailData = { columns: Array<{ key: string; label: string; kind?: "money" | "date" | "number" }>; rows: Row[]; totals: string[]; notes: string[] };
 type CashData = Record<"income" | "costOfSales" | "expenses", Array<{ code: string; name: string; amount: number }>> & { totals: Record<"income" | "costOfSales" | "expenses" | "profit", number>; notes: string[] };
 
-function detailBuilt(d: DetailData): Built {
-  // A total is shown only for columns in one currency.
-  const totalled = d.totals.length && d.rows.length ? [Object.fromEntries(d.columns.map((c, i) => [c.key, i === 0 ? "Total" : d.totals.includes(c.key) ? d.rows.reduce((s, r) => s + (Number(r[c.key]) || 0), 0) : ""]))] : [];
-  return { columns: d.columns.map((c) => ({ ...c, kind: c.kind === "number" ? "text" : c.kind })), rows: [...d.rows, ...totalled] };
+function detailBuilt(data: DetailData, range: string, customer: string | null): Built {
+  // ?customer=<name> (from a customer's profile) narrows the report to that customer.
+  const d = customer ? { ...data, rows: data.rows.filter((r) => (r.customer ?? customer) === customer) } : data;
+  // A total is shown only for columns in one currency, named in the first column that isn't a date.
+  const totalKey = (d.columns.find((c) => !c.kind) ?? d.columns[0]).key;
+  const totalled = d.totals.length && d.rows.length ? [Object.fromEntries(d.columns.map((c) => [c.key, c.key === totalKey ? "Total" : d.totals.includes(c.key) ? d.rows.reduce((s, r) => s + (Number(r[c.key]) || 0), 0) : ""]))] : [];
+  return { columns: d.columns.map((c) => ({ ...c, kind: c.kind === "number" ? "text" : c.kind })), rows: [...d.rows, ...totalled], open: (r) => (r.open ? String(r.open) : r.accountId ? `/ledger?account=${r.accountId}${range}` : undefined) };
 }
 
 function cashBuilt(d: CashData): Built {
@@ -303,7 +232,8 @@ export function ReportViewer({ slug }: { slug: string }) {
   const customerFilter = query.get("customer");
   const { email } = useSession();
   const { toast } = useFeedback();
-  const { name: company } = useCompany();
+  const { name: company, currency } = useCompany();
+  const { look } = useReportLook();
 
   const saved = useMemo(() => (query.get("saved") ? readLocal<CustomReport>("custom-reports").find((r) => r.id === query.get("saved")) : undefined), [query]);
   const server = DETAIL.has(slug) ? `/api/v1/books/detail-reports/${slug}` : slug === CASH_BASIS ? "/api/v1/books/cash-basis" : null;
@@ -332,7 +262,7 @@ export function ReportViewer({ slug }: { slug: string }) {
   const built = useMemo<Built | undefined>(() => {
     if (isTerms) return TERMS_BUILT;
     if (pnlMode) return monthly.rows && pnlBuilt(monthly.rows, pnlMode).built;
-    if (server) return resource.data === undefined ? undefined : slug === CASH_BASIS ? cashBuilt(resource.data as CashData) : detailBuilt(resource.data as DetailData);
+    if (server) return resource.data === undefined ? undefined : slug === CASH_BASIS ? cashBuilt(resource.data as CashData) : detailBuilt(resource.data as DetailData, dates ? `&${dates}` : "", customerFilter);
     if (!source || resource.data === undefined) return undefined;
     const raw = source.build(resource.data);
     // ?customer=<name> (from a customer's profile) narrows customer reports to that customer.
@@ -340,7 +270,7 @@ export function ReportViewer({ slug }: { slug: string }) {
     if (!b.dateKey || (!from && !to)) return b;
     const key = b.dateKey;
     return { ...b, rows: b.rows.filter((r) => { const d = String(r[key] ?? "").slice(0, 10); return (!from || d >= from) && (!to || d <= to); }) };
-  }, [isTerms, pnlMode, monthly.rows, server, slug, source, resource.data, from, to, customerFilter]);
+  }, [isTerms, pnlMode, monthly.rows, server, slug, source, resource.data, dates, from, to, customerFilter]);
 
   const connected = Boolean(server || source || pnlMode || isTerms);
   const loading = pnlMode ? monthly.loading : server || source ? resource.loading && resource.data === undefined : false;
@@ -359,7 +289,7 @@ export function ReportViewer({ slug }: { slug: string }) {
     <div className="rp-page">
       <PageHeader
         title={title}
-        description={`${company} · ${(server || built?.dateKey) && (from || to) ? `${from ? date(from) : "Start"} – ${to ? date(to) : date(isoDay())}` : pnlMode ? `January – ${monthLong(months[months.length - 1])}` : `As of ${date(isoDay())}`}`}
+        description={!look.header ? undefined : `${company} · ${(server || built?.dateKey) && (from || to) ? `${from ? date(from) : "Start"} – ${to ? date(to) : date(isoDay())}` : pnlMode ? `January – ${monthLong(months[months.length - 1])}` : `As of ${date(isoDay())}`}`}
         back={{ to: saved ? "/reports/custom" : "/reports/standard", label: saved ? "Custom reports" : "Standard reports" }}
         actions={
           connected ? (
@@ -367,6 +297,7 @@ export function ReportViewer({ slug }: { slug: string }) {
               <button type="button" className="rp-btn" disabled={!built} onClick={() => built && toCsv(title, built)}>
                 <Download size={16} aria-hidden="true" /> Export CSV
               </button>
+              {DETAIL.has(slug) && <EmailRegularly report={slug} className="rp-btn" />}
               <button type="button" className="rp-btn" onClick={() => window.print()}>
                 <Printer size={16} aria-hidden="true" /> Print
               </button>
@@ -418,10 +349,12 @@ export function ReportViewer({ slug }: { slug: string }) {
             <SkeletonRows rows={8} cols={5} />
           ) : (
             <>
-              <Table built={built} title={title} />
+              <Table built={built} title={title} look={look} />
+              {look.number === "Thousands" && <p className="rp-muted">Figures are in thousands of {currency}.</p>}
               {notes.map((n) => (
                 <p key={n} className="rp-muted">{n}</p>
               ))}
+              {look.footer && <p className="rp-report-foot">{company} · Prepared {dateTime(new Date())}</p>}
             </>
           )}
         </>
@@ -447,7 +380,7 @@ export function ReportViewer({ slug }: { slug: string }) {
             <input autoFocus value={saveName} onChange={(e) => setSaveName(e.target.value)} aria-invalid={Boolean(saveError)} />
             {saveError && <small className="rp-error">{saveError}</small>}
           </label>
-          <p className="rp-muted">The report is saved privately on this device with its date range.</p>
+          <p className="rp-muted">It keeps its date range and appears under Custom reports.</p>
         </Modal>
       )}
     </div>

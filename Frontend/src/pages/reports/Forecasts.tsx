@@ -2,7 +2,7 @@ import { ChevronDown, ChevronUp, Download, Info, Lightbulb, Pencil, PlayCircle, 
 import { useEffect, useMemo, useState } from "react";
 import { useFeedback } from "../../components/feedback";
 import { Modal, PlanningHero } from "../../components/reports/kit";
-import { EmptyState, ErrorState, Menu, SkeletonRows } from "../../components/ui";
+import { EmptyState, ErrorState, Menu, PageHeader, SkeletonRows } from "../../components/ui";
 import { useCompany } from "../../lib/company";
 import { amount, date, isoDay } from "../../lib/format";
 import { downloadCsv, type ForecastRules, monthKey, monthLong, monthShort, monthsBetween, type SavedForecast, shiftMonth, useMonthlyFigures } from "../../lib/reports";
@@ -120,6 +120,7 @@ export function Forecasts() {
   const saved = useLocalCollection<SavedForecast>(STORE);
   return (
     <div className="rp-page">
+      <PageHeader title="Forecasts" description="Try out next year's figures without touching your books." />
       <PlanningHero title="Forecast like a pro">
         <p>Make informed decisions and take charge of your growth.</p>
         <button type="button" className="rp-link rp-see" onClick={() => toast("Choose a period and method, then adjust the grid. Nothing you do here affects your books.")}>

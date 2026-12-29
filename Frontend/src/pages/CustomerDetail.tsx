@@ -13,12 +13,14 @@ import { useFeedback } from "../components/feedback";
 import { SummaryRows } from "../components/forms";
 import { Select } from "../components/Select";
 import { Badge, Drawer, EmptyState, Field, ErrorState, Loadable, Menu, PageHeader, Pagination, SkeletonRows } from "../components/ui";
+import { BookEntries } from "../components/BookEntries";
 import { PartyCurrency, usePartyCurrency } from "../lib/company";
-import { amount, date, dateTime, humanize, plural, toNumber } from "../lib/format";
+import { amount, date, dateTime, humanize, isoDay, plural, toNumber } from "../lib/format";
 import { usePagedResource } from "../lib/pagination";
 import { Link, navigate, setQueryParam, useLocation } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 import { usePreferences } from "../lib/preferences";
+import { useServices } from "../lib/time";
 import type {
   ArDeposit,
   Customer,
@@ -507,6 +509,136 @@ function initials(name: string) {
 
 /* ── Overview ──────────────────────────────────────────── */
 
+type CustomerCost = { lineId: string; billNumber: string; billDate: string; supplierName: string; description: string; amountFunctional: number; billable: boolean; invoiceNumber: string | null };
+
+/** Bill lines put on this customer (Expenses settings: track expenses by customer), and whether each was charged on. */
+function CustomerCosts({ customerId, version }: { customerId: string; version: number }) {
+  const prefs = usePreferences("expenses-bills", { byCustomer: false });
+  const costs = useResource<CustomerCost[]>(prefs.values.byCustomer === true ? `/api/v1/purchases/customers/${customerId}/costs?v=${version}` : null);
+  if (!costs.data?.length) return null;
+  const total = costs.data.reduce((t, c) => t + c.amountFunctional, 0);
+  return (
+    <section className="panel cust-card">
+      <h3>Costs for this customer</h3>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Cost</th>
+            <th className="num">Amount</th>
+            <th>Charged</th>
+          </tr>
+        </thead>
+        <tbody>
+          {costs.data.slice(0, 10).map((c) => (
+            <tr key={c.lineId}>
+              <td className="nowrap">{date(c.billDate)}</td>
+              <td>
+                {c.description} <span className="muted small">· {c.supplierName}, bill {c.billNumber}</span>
+              </td>
+              <td className="num">{amount(c.amountFunctional, 2)}</td>
+              <td>{c.invoiceNumber ? `On invoice ${c.invoiceNumber}` : c.billable ? "Not yet" : "Not billable"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted small">Total costs: {amount(total, 2)}{costs.data.length > 10 ? ` · showing the latest 10 of ${costs.data.length}` : ""}</p>
+    </section>
+  );
+}
+
+type BillingRate = { id: string; itemId: string; service: string; standardRate: number | null; hourlyRate: number };
+
+/** Hourly rates this customer is charged for services, ahead of each service's own price (Time settings: billable time). */
+function CustomerBillingRates({ customerId }: { customerId: string }) {
+  const { api, can } = useSession();
+  const { toast, confirm } = useFeedback();
+  const prefs = usePreferences("time-sheet", { billable: true });
+  const on = prefs.values.billable !== false;
+  const rates = useResource<BillingRate[]>(on ? `/api/v1/time-billing/rates?customerId=${customerId}` : null);
+  const services = useServices();
+  const [itemId, setItemId] = useState("");
+  const [rate, setRate] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!on) return null;
+  const canEdit = can("ar:manage");
+  if (!rates.data?.length && !canEdit) return null;
+
+  async function save() {
+    if (!itemId) return toast("Choose a service", { error: true });
+    if (!(Number(rate) > 0)) return toast("Enter a rate above zero", { error: true });
+    setBusy(true);
+    try {
+      await api("/api/v1/time-billing/rates", { method: "PUT", body: JSON.stringify({ customerId, itemId, hourlyRate: Number(rate) }) });
+      toast("Billing rate saved");
+      setItemId("");
+      setRate("");
+      rates.reload();
+    } catch (e) {
+      toast((e as Error).message, { error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(r: BillingRate) {
+    if (!(await confirm({ title: `Remove the rate for ${r.service}?`, body: "New time for this customer will use the service's own price.", confirmLabel: "Remove", danger: true }))) return;
+    try {
+      await api(`/api/v1/time-billing/rates/${r.id}`, { method: "DELETE" });
+      toast("Billing rate removed");
+      rates.reload();
+    } catch (e) {
+      toast((e as Error).message, { error: true });
+    }
+  }
+
+  return (
+    <section className="panel cust-card">
+      <h3>Billing rates</h3>
+      {rates.data?.length ? (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Service</th>
+              <th className="num">Standard rate</th>
+              <th className="num">This customer</th>
+              {canEdit ? <th /> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {rates.data.map((r) => (
+              <tr key={r.id}>
+                <td>{r.service}</td>
+                <td className="num">{r.standardRate == null ? "—" : amount(r.standardRate, 2)}</td>
+                <td className="num">{amount(r.hourlyRate, 2)}</td>
+                {canEdit ? (
+                  <td className="num">
+                    <button type="button" className="btn" onClick={() => void remove(r)}>Remove</button>
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="muted small">Billable time uses each service's price. Set a rate here to charge this customer differently.</p>
+      )}
+      {canEdit ? (
+        <div style={{ display: "flex", gap: 8, alignItems: "flex-end", marginTop: 8, flexWrap: "wrap" }}>
+          <Field label="Service">
+            <Select value={itemId} onChange={setItemId} options={services.map((sv) => ({ value: sv.id, label: sv.name, hint: sv.price == null ? undefined : amount(sv.price, 2) }))} placeholder="Choose service" emptyText="No services in Products and services" />
+          </Field>
+          <Field label="Hourly rate">
+            <input className="input" inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} style={{ width: 120 }} />
+          </Field>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : "Save rate"}</button>
+        </div>
+      ) : null}
+      <p className="muted small">Rates apply to time recorded after they are set; time already recorded keeps its rate.</p>
+    </section>
+  );
+}
+
 function Overview({
   customer: c,
   summary,
@@ -535,6 +667,8 @@ function Overview({
 
   return (
     <div className="cust-overview">
+      <CustomerCosts customerId={c.id} version={version} />
+      <CustomerBillingRates customerId={c.id} />
       <section className="panel cust-card">
         <h3>Customer details</h3>
         <dl className="cust-dl">
@@ -992,7 +1126,7 @@ function NotesAndActivity({ customerId, manage, onOpen }: { customerId: string; 
 
 /* ── Payment / credit note / debit note / deposit detail ─ */
 
-function TxnDrawer({
+export function TxnDrawer({
   type,
   id,
   onClose,
@@ -1005,8 +1139,8 @@ function TxnDrawer({
   onOpenInvoice: (invoiceId: string) => void;
   onReverse?: (d: { id: string; number: string; total: number }) => void;
 }) {
-  const currency = usePartyCurrency();
   const detail = useResource<CustomerTxnDetail>(`/api/v1/ar/transactions/${type}/${id}`);
+  const currency = usePartyCurrency(detail.data?.currency);
   const d = detail.data;
   return (
     <Drawer
@@ -1059,6 +1193,7 @@ function TxnDrawer({
             ) : (
               <p className="muted small">{type === "DEBIT_NOTE" ? "Debit notes are charges, not applied to invoices." : "Not applied to any invoice yet."}</p>
             )}
+            <BookEntries kind={type} id={id} />
           </>
         )}
       </Loadable>
@@ -1086,7 +1221,7 @@ const COMMERCIAL_LABEL: Record<string, string> = {
 
 type ProgressLine = { lineId: string; description: string; quantity: number; billed: number; remaining: number; billedPercent: number };
 
-function CommercialDrawer({
+export function CommercialDrawer({
   id,
   manage,
   onClose,
@@ -1453,7 +1588,7 @@ function MergeDrawer({ customer: c, onClose }: { customer: Customer; onClose: ()
 
 function Statements({ customer: c, manage, onSent }: { customer: Customer; manage: boolean; onSent: () => void }) {
   const [emailing, setEmailing] = useState(false);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = isoDay();
   const [from, setFrom] = useState(`${today.slice(0, 4)}-01-01`);
   const [to, setTo] = useState(today);
   return (

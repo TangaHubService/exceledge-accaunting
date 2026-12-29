@@ -5,6 +5,8 @@ import { type Actor, HttpError, isoDay, notFound, optionalText, toDate } from ".
 import { inTransaction, lockForTransaction, prisma } from "../../lib/prisma";
 import { approvalControls, documentApprovalPlan, planFor, requestApproval } from "../approvals/approval.service";
 import { writeAudit } from "../audit/audit.service";
+import { createAndPostJournal } from "../journals/journal.service";
+import { undoPurchase } from "./own-stock.service";
 import { defaultLocationFor, inventoryConfig, postStockDocument, type StockDocumentLine } from "./inventory.service";
 
 const audit = (companyId: string, actor: Actor, action: string, entityType: string, entityId: string, afterJson?: unknown) =>
@@ -14,7 +16,7 @@ async function assertItems(companyId: string, ids: string[]) {
   const unique = [...new Set(ids)];
   const found = await prisma.inventoryItem.findMany({ where: { companyId, id: { in: unique } }, select: { name: true, type: true } });
   if (found.length !== unique.length) throw new Error("A selected item does not exist");
-  // The ERP owns stock: only stock items can be received or adjusted.
+  // Only stock items can be received or adjusted.
   const notStock = found.find((i) => i.type !== "INVENTORY");
   if (notStock) throw new Error(`${notStock.name} isn't a stock item, so it can't be received into or adjusted in stock`);
 }
@@ -115,6 +117,50 @@ export async function createItemReceipt(companyId: string, input: z.infer<typeof
     const saved = await prisma.itemReceipt.update({ where: { id: receipt.id }, data: { journalId: posted.journal?.id }, include: { lines: true, supplier: { select: { name: true } } } });
     await audit(companyId, actor, "CREATE", "ItemReceipt", receipt.id, { number, value, purchaseOrder: order?.number });
     return saved;
+  });
+}
+
+/** Cancels goods received by mistake, before the supplier's bill: the goods leave stock at the value they came in at. */
+export async function voidItemReceipt(companyId: string, id: string, input: { reason: string; date?: string }, actor: Actor) {
+  return inTransaction(async () => {
+    await lockForTransaction(`item-receipt:${id}`);
+    const receipt = await prisma.itemReceipt.findFirst({ where: { id, companyId }, include: { lines: true } });
+    if (!receipt) throw notFound("Item receipt");
+    if (!(await inventoryConfig(companyId)).ownsStock) throw new HttpError(409, "The ERP keeps this company's stock; send the goods back with a supplier credit");
+    if (receipt.status !== "RECEIVED") throw new HttpError(409, receipt.status === "VOID" ? "This receipt is already void" : "This receipt is on a bill; void the bill first");
+    const date = input.date ? toDate(input.date)! : receipt.receiptDate;
+    if (date < receipt.receiptDate) throw new Error("A void can't be dated before the receipt");
+    if (!receipt.journalId) throw new Error("This receipt has no journal to reverse");
+    const original = await prisma.journalLine.findMany({ where: { journalId: receipt.journalId }, orderBy: { lineNumber: "asc" } });
+    const doc = { type: "ItemReceiptVoid", id, number: receipt.number, date, description: "" };
+    // The goods' own debit to stock is reversed; what they put right in cost of sales stays with those sales.
+    const { accounts } = await inventoryConfig(companyId);
+    const lines = [
+      { accountId: accounts.grniId!, description: "Goods received not invoiced", debit: Number(receipt.value), credit: 0 },
+      { accountId: accounts.inventoryAssetId!, description: "Inventory", debit: 0, credit: Number(receipt.value) },
+    ];
+    if (!original.length) throw new Error("This receipt's journal has no lines");
+    const journal = await createAndPostJournal(
+      companyId,
+      { journalDate: date, journalType: "AUTOMATIC", description: `Void goods received ${receipt.number}: ${input.reason}`, referenceNumber: receipt.number, sourceModule: "INVENTORY", sourceDocumentType: doc.type, sourceDocumentId: id, sourceDocumentNumber: receipt.number, status: "APPROVED", lines },
+      actor,
+    );
+    await undoPurchase(companyId, { type: "ItemReceipt", id, number: receipt.number }, doc, journal.id, actor);
+    await prisma.itemReceipt.update({ where: { id }, data: { status: "VOID", voidedAt: new Date(), voidReason: input.reason } });
+    // Fully matched, so it no longer waits for a bill.
+    if (receipt.goodsReceiptId) await prisma.goodsReceipt.update({ where: { id: receipt.goodsReceiptId }, data: { matchedValue: Number(receipt.value) } });
+    if (receipt.purchaseOrderId) {
+      await lockForTransaction(`commercial:${receipt.purchaseOrderId}`);
+      const orderLines = await prisma.commercialDocumentLine.findMany({ where: { documentId: receipt.purchaseOrderId }, orderBy: { lineNumber: "asc" } });
+      for (const l of receipt.lines) {
+        const target = orderLines.find((o) => (l.purchaseOrderLineId ? o.id === l.purchaseOrderLineId : o.itemId === l.itemId && Number(o.receivedQuantity) >= Number(l.quantity)));
+        if (target) await prisma.commercialDocumentLine.update({ where: { id: target.id }, data: { receivedQuantity: { decrement: l.quantity } } });
+      }
+      const some = await prisma.commercialDocumentLine.count({ where: { documentId: receipt.purchaseOrderId, receivedQuantity: { gt: 0 } } });
+      await prisma.commercialDocument.updateMany({ where: { id: receipt.purchaseOrderId, status: { in: ["RECEIVED", "PARTIALLY_RECEIVED"] } }, data: { status: some ? "PARTIALLY_RECEIVED" : "OPEN" } });
+    }
+    await audit(companyId, actor, "VOID", "ItemReceipt", id, { number: receipt.number, reason: input.reason });
+    return prisma.itemReceipt.findUniqueOrThrow({ where: { id }, include: { lines: true, supplier: { select: { name: true } } } });
   });
 }
 

@@ -2,6 +2,7 @@ import { Plus } from "lucide-react";
 import { type CSSProperties, useEffect, useState } from "react";
 import { InvoiceForm, ReceiptForm } from "../components/ArForms";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
+import { BookEntries } from "../components/BookEntries";
 import { CustomFieldsPanel } from "../components/CustomFieldsPanel";
 import { type Column, DataTable } from "../components/DataTable";
 import { PdfButton } from "../components/Documents";
@@ -9,8 +10,8 @@ import { EmailComposer } from "../components/customers/EmailComposer";
 import { useFeedback } from "../components/feedback";
 import { SummaryRows } from "../components/forms";
 import { Badge, Drawer, DueStatus, EmptyState, Figure, Loadable, PageHeader, Pagination } from "../components/ui";
-import { useCompany } from "../lib/company";
-import { amount, date, plural, toNumber } from "../lib/format";
+import { useCompany, usePartyCurrency } from "../lib/company";
+import { amount, date, dateTime, isoDay, plural, toNumber } from "../lib/format";
 import { Link, setQueryParam, useLocation, navigate } from "../lib/router";
 import { useResource, useSession } from "../lib/session";
 import type { ArInvoiceDetail, ArInvoiceList, ArInvoiceRow, Customer, InvoiceApplications } from "../lib/types";
@@ -71,6 +72,7 @@ export function Invoices() {
           {r.description && <span className="sub">{r.description}</span>}
           {r.tags?.length ? <span className="sub">{r.tags.map((t) => `#${t}`).join(" ")}</span> : null}
           {r.deliveryStatus === "SEND_LATER" ? <Badge tone="warning">To send</Badge> : r.deliveryStatus === "PRINT_LATER" ? <Badge tone="warning">To print</Badge> : null}
+          {r.firstViewedAt ? <Badge tone="info">Viewed</Badge> : null}
         </>
       ),
     },
@@ -154,8 +156,8 @@ export function Invoices() {
 
       <div className="filter-bar">
         <input className="input search" type="search" placeholder="Search invoice, customer or description" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search invoices" />
-        <input className="input" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} aria-label="Invoice date from" />
-        <input className="input" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="Invoice date to" />
+        <input className="input" style={{ width: 150 }} type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} aria-label="Invoice date from" />
+        <input className="input" style={{ width: 150 }} type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="Invoice date to" />
         <input className="input" style={{ maxWidth: 140 }} type="search" placeholder="Tag" value={tag} onChange={(e) => setTag(e.target.value)} aria-label="Filter by tag" />
         <div className="segmented" role="group" aria-label="Filter invoices">
           {filters.map(([key, label]) => (
@@ -224,11 +226,12 @@ export function Invoices() {
 export function InvoiceDrawer({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged?: () => void }) {
   const invoice = useResource<ArInvoiceDetail>(`/api/v1/ar/invoices/${id}`);
   const applications = useResource<InvoiceApplications>(`/api/v1/ar/invoices/${id}/applications`);
-  const { currency } = useCompany();
+  const currency = usePartyCurrency(invoice.data?.currency);
   const { can, api } = useSession();
   const { toast, confirm } = useFeedback();
   const manage = can("ar:manage");
   const voided = invoice.data?.status === "REVERSED";
+  const payUrl = useResource<{ url: string | null }>(invoice.data && !voided && invoice.data.outstanding > 0 ? `/api/v1/online-payments/invoices/${id}/link` : null);
   const canVoid = manage && invoice.data && !voided && applications.data && applications.data.rows.length === 0;
 
   function changed() {
@@ -300,7 +303,7 @@ export function InvoiceDrawer({ id, onClose, onChanged }: { id: string; onClose:
     try {
       const res = await api<{ invoiceNumber: string }>("/api/v1/ar/invoices", {
         method: "POST",
-        body: JSON.stringify({ customerId: inv.customer.id, invoiceDate: new Date().toISOString().slice(0, 10), net: n, description: `Late fee on ${inv.invoiceNumber}` }),
+        body: JSON.stringify({ customerId: inv.customer.id, invoiceDate: isoDay(), net: n, description: `Late fee on ${inv.invoiceNumber}` }),
       });
       toast(`Late fee ${res.invoiceNumber} raised`);
       setFeeOpen(false);
@@ -346,8 +349,13 @@ export function InvoiceDrawer({ id, onClose, onChanged }: { id: string; onClose:
               Email
             </button>
           )}
+          {payUrl.data?.url && (
+            <button type="button" className="btn" onClick={() => void navigator.clipboard.writeText(payUrl.data!.url!).then(() => toast("Pay link copied. Send it to the customer"), () => toast(payUrl.data!.url!))}>
+              Copy pay link
+            </button>
+          )}
           {canWriteOff && !writeOff && (
-            <button type="button" className="btn btn-quiet" onClick={() => setWriteOff({ date: new Date().toISOString().slice(0, 10), reason: "" })}>
+            <button type="button" className="btn btn-quiet" onClick={() => setWriteOff({ date: isoDay(), reason: "" })}>
               Write off
             </button>
           )}
@@ -497,8 +505,10 @@ export function InvoiceDrawer({ id, onClose, onChanged }: { id: string; onClose:
                 )
               }
             </Loadable>
+            {inv.firstViewedAt && <p className="muted small">Opened by the customer {dateTime(inv.lastViewedAt ?? inv.firstViewedAt)}</p>}
             <CustomFieldsPanel entityType="ArInvoice" entityId={inv.id} />
             <AttachmentsPanel entityType="ArInvoice" entityId={inv.id} />
+            <BookEntries kind="INVOICE" id={inv.id} />
           </>
         )}
       </Loadable>

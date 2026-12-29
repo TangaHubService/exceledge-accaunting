@@ -579,6 +579,42 @@ export function VoidBillForm({ bill, onClose, onSaved }: { bill: ApBill; onClose
   );
 }
 
+/** Goods received by mistake: takes them out of stock again, before the supplier's bill. */
+export function VoidReceiptForm({ receipt, onClose, onSaved }: { receipt: { id: string; number: string; date: string }; onClose: () => void; onSaved: () => void }) {
+  const { api } = useSession();
+  const [day, setDay] = useState(receipt.date.slice(0, 10));
+  const [reason, setReason] = useState("");
+  const { busy, error, run } = useSubmit(onSaved);
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!reason.trim()) return;
+    void run(async () => {
+      await api(`/api/v1/inventory/item-receipts/${receipt.id}/void`, { method: "POST", body: JSON.stringify({ reason: reason.trim(), date: day }) });
+      return `Receipt ${receipt.number} cancelled`;
+    });
+  }
+  return (
+    <Drawer
+      title={`Cancel receipt ${receipt.number}`}
+      subtitle="Takes these goods out of stock again and puts them back on order if they came from a purchase order. This can't be undone."
+      onClose={onClose}
+      footer={<Footer onCancel={onClose} busy={busy} label="Cancel receipt" formId="void-receipt-form" danger />}
+    >
+      <form id="void-receipt-form" onSubmit={submit}>
+        <FormError message={error} />
+        <div className="form-grid">
+          <Field label="Reason" required className="span-2">
+            <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Counted twice" maxLength={300} required />
+          </Field>
+          <Field label="Date" required hint="Must fall in an open period">
+            <input className="input" type="date" value={day} min={receipt.date.slice(0, 10)} onChange={(e) => setDay(e.target.value)} required />
+          </Field>
+        </div>
+      </form>
+    </Drawer>
+  );
+}
+
 /* ── Credit and debit notes ────────────────────────────── */
 
 export function SupplierCreditNoteForm({ supplier, onClose, onSaved }: { supplier: Supplier; onClose: () => void; onSaved: () => void }) {

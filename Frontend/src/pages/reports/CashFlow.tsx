@@ -1,8 +1,8 @@
-import { ChevronLeft, ChevronRight, Filter, Info, Plus, SearchCheck, SlidersHorizontal, FileText, Landmark, CalendarDays, CheckCircle2, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Filter, Info, SearchCheck, SlidersHorizontal, FileText, Landmark, CalendarDays, CheckCircle2, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useFeedback } from "../../components/feedback";
 import { ChartError, ChartTable, Legend, SERIES, type Series, TimeChart } from "../../components/reports/charts";
-import { GiveFeedback, Modal, PageTitle, PlanningHero, RpSelect } from "../../components/reports/kit";
+import { Modal, PageTitle, PlanningHero, RpSelect } from "../../components/reports/kit";
 import { Drawer, Menu } from "../../components/ui";
 import { useCompany } from "../../lib/company";
 import { amount, date, isoDay } from "../../lib/format";
@@ -24,13 +24,6 @@ function useOpenDocs() {
 }
 
 /* ── Cash flow overview (188–189) ───────────────────────── */
-
-const BANKS = [
-  { name: "Chase", tone: "#1238e6" },
-  { name: "Bank of America", tone: "#c7263e" },
-  { name: "Wells Fargo", tone: "#c8421d" },
-  { name: "American Express", tone: "#1a73c9" },
-];
 
 function OutlookCard({ title, help, docs, overdueLabel, openLabel, createLabel, createItems, reports }: {
   title: string;
@@ -134,7 +127,6 @@ function OutlookCard({ title, help, docs, overdueLabel, openLabel, createLabel, 
 
 export function CashFlowOverview() {
   const { can } = useSession();
-  const { toast } = useFeedback();
   const { currency } = useCompany();
   const { moneyIn, moneyOut } = useOpenDocs();
   const cash = useResource<CashPositionReport>(can("bank:view") ? `/api/v1/banking/cash-position?asOf=${isoDay()}` : null);
@@ -160,8 +152,6 @@ export function CashFlowOverview() {
         title="Cash flow overview"
         actions={
           <>
-            <GiveFeedback />
-            <span className="rp-divider" />
             <div className="rp-popover-wrap">
               <button type="button" className="rp-icon" onClick={() => setSettings((s) => !s)} aria-label="Page settings" aria-expanded={settings}>
                 <SlidersHorizontal size={22} aria-hidden="true" />
@@ -201,21 +191,12 @@ export function CashFlowOverview() {
             </>
           ) : (
             <>
-              <h3>Link your bank</h3>
-              <p>See where your money is headed so you can take control of your finances.</p>
-              <ul>
-                {BANKS.map((b) => (
-                  <li key={b.name}>
-                    <span className="rp-bank-badge" style={{ background: b.tone }}>
-                      {b.name[0]}
-                    </span>
-                    <b>{b.name}</b>
-                    <button type="button" className="rp-icon rp-blue" aria-label={`Link ${b.name}`} onClick={() => toast("Live bank feeds aren't connected yet. Add the account under Banking for now.")}>
-                      <Plus size={24} aria-hidden="true" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <h3>No accounts yet</h3>
+              <p>Add your bank, cash or mobile money account, then import its statement to see where your money goes.</p>
+              <div className="rp-actions">
+                <Link to="/banking" className="rp-btn rp-btn-primary">Add an account</Link>
+                <Link to="/banking/transactions" className="rp-btn">Import a statement</Link>
+              </div>
             </>
           )}
         </section>
@@ -502,7 +483,6 @@ export function CashFlowPlanner() {
         title="Cash flow planner"
         actions={
           <>
-            <GiveFeedback />
             <button type="button" className="rp-link rp-ink" onClick={() => window.print()}>
               Save as PDF
             </button>

@@ -1,3 +1,4 @@
+import { COUNTRIES } from "../lib/countries";
 import { Plus } from "lucide-react";
 import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 import { useCompany } from "../lib/company";
@@ -216,7 +217,6 @@ function put(api: ReturnType<typeof useSession>["api"], path: string, body: unkn
   return api(`${API}${path}`, { method, body: JSON.stringify(body) });
 }
 
-const COUNTRIES: Record<string, string> = { RW: "Rwanda", UG: "Uganda", KE: "Kenya", TZ: "Tanzania", BI: "Burundi", CD: "DR Congo" };
 const COUNTRY_OPTIONS = options(Object.keys(COUNTRIES), COUNTRIES);
 
 export function ProfileForm({ snap, sectionKey, status, onSaved }: SectionProps) {
@@ -824,16 +824,19 @@ export function InventorySettingsForm({ snap, sectionKey, status, activated, onS
   const [f, set] = useFields({
     valuationMethod: str(i, "valuationMethod", str(snap.policies, "inventoryValuationMethod", "WEIGHTED_AVERAGE")),
     negativeInventoryPolicy: str(i, "negativeInventoryPolicy", "PREVENT"),
+    stockOwner: str(i, "stockOwner", "ERP"),
   });
   const [cogs, setCogs] = useState(bool(i, "automaticCogsPosting", true));
   const [adjApproval, setAdjApproval] = useState(bool(i, "adjustmentRequiresApproval", true));
   const [countApproval, setCountApproval] = useState(bool(i, "stockCountRequiresApproval", true));
   const { busy, error, run } = useSubmit(onSaved);
+  const own = f.stockOwner === "ACCOUNTING";
+  const moved = Boolean(i?.hasStock);
   function submit(e: FormEvent) {
     e.preventDefault();
     void run(async () => {
       await put(api, "/inventory-settings", {
-        ...(activated ? {} : { valuationMethod: f.valuationMethod }),
+        ...(moved ? {} : { valuationMethod: f.valuationMethod, stockOwner: f.stockOwner }),
         negativeInventoryPolicy: f.negativeInventoryPolicy,
         automaticCogsPosting: cogs,
         adjustmentRequiresApproval: adjApproval,
@@ -843,14 +846,26 @@ export function InventorySettingsForm({ snap, sectionKey, status, activated, onS
     });
   }
   return (
-    <SectionPanel title="Inventory accounting" description="How stock is valued and when cost of sales is posted." sectionKey={sectionKey} status={status} formId="setup-inventory" busy={busy} error={error} onSubmit={submit} onApproved={onSaved}>
-      <Field label="Valuation method" required hint={activated ? LOCKED_AFTER_ACTIVATION : undefined}>
-        <Select value={f.valuationMethod} onChange={set("valuationMethod")} options={VALUATION} disabled={activated} />
+    <SectionPanel title="Stock" description="Where you keep stock, how it is valued, and what happens when you sell." sectionKey={sectionKey} status={status} formId="setup-inventory" busy={busy} error={error} onSubmit={submit} onApproved={onSaved}>
+      <Field label="Where stock is kept" required hint={moved ? "Fixed, because stock has already been recorded" : own ? "Invoices take goods out of stock and bills bring them in, here" : "The Excel Edge ERP sends stock movements; invoices here leave stock alone"}>
+        <Select
+          value={f.stockOwner}
+          onChange={set("stockOwner")}
+          searchable={false}
+          disabled={moved}
+          options={[
+            { value: "ACCOUNTING", label: "In this app" },
+            { value: "ERP", label: "In the Excel Edge ERP" },
+          ]}
+        />
+      </Field>
+      <Field label="How stock is valued" required hint={moved ? "Fixed, because stock has already been recorded" : "First in, first out uses the oldest cost first. Average cost shares the cost over everything in stock"}>
+        <Select value={f.valuationMethod} onChange={set("valuationMethod")} options={own ? VALUATION.filter((o) => o.value !== "SPECIFIC_IDENTIFICATION") : VALUATION} disabled={moved} />
       </Field>
       <Field label="Negative stock">
         <Select value={f.negativeInventoryPolicy} onChange={set("negativeInventoryPolicy")} options={withCurrent(options(["PREVENT", "WARN", "ALLOW"], { PREVENT: "Prevent sales below zero", WARN: "Warn but allow", ALLOW: "Allow" }), f.negativeInventoryPolicy)} />
       </Field>
-      <Check label="Post cost of sales automatically when goods are sold" checked={cogs} onChange={setCogs} />
+      {own ? <p className="small muted">Cost of sales is posted with every invoice.</p> : <Check label="Post cost of sales automatically when goods are sold" checked={cogs} onChange={setCogs} />}
       <Check label="Stock adjustments need approval" checked={adjApproval} onChange={setAdjApproval} />
       <Check label="Stock count results need approval" checked={countApproval} onChange={setCountApproval} />
     </SectionPanel>

@@ -150,8 +150,10 @@ export type ProductItem = {
   unit: string | null;
   salesDescription: string | null;
   salesPrice: number | null;
-  /** Stock items only: the ERP's latest count */
+  /** Stock items only: the latest count */
   onHand?: number | null;
+  /** Bundles only: the items that replace it on the form */
+  components?: Array<{ itemId: string; quantity: number }>;
   incomeAccountId: string | null;
   salesTaxCode: string | null;
   purchaseDescription: string | null;
@@ -175,10 +177,15 @@ export function useProductOptions() {
   return { options, items };
 }
 
-/** Bill item picker: services and non-stock items only. Stock is bought through ERP item receipts, so stock items stay off bills. */
-export function usePurchaseItemOptions() {
+/**
+ * Items that can be bought. Bundles are for selling only. Stock items appear only where goods come into stock
+ * (`stock`), and only when this app keeps the stock; otherwise they are received in the ERP.
+ */
+export function usePurchaseItemOptions(stock = false) {
+  const { ownsStock } = useCompany();
+  const withStock = stock && ownsStock;
   const all = useProductItems();
-  const items = useMemo(() => all.filter((i) => i.type !== "INVENTORY"), [all]);
+  const items = useMemo(() => all.filter((i) => i.type !== "BUNDLE" && (withStock || i.type !== "INVENTORY")), [all, withStock]);
   const options = useMemo<SelectOption[]>(() => items.map((i) => ({ value: `item:${i.id}`, label: i.name, hint: i.sku || undefined })), [items]);
   return { options, items };
 }
@@ -411,6 +418,8 @@ export type RecurringTemplate = {
   partyName: string | null;
   amount: number | null;
   payload: unknown;
+  /** Invoices only: emailed to the customer as they are created */
+  autoSend: boolean;
   isActive: boolean;
   lastError: string | null;
 };

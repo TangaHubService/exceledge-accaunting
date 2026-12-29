@@ -18,7 +18,7 @@ import {
   type TrialBalanceMode,
 } from "@exceledge/accounting-domain";
 import { withJobLock } from "../../lib/job-lock";
-import type { ApiKeyScope } from "../../middleware/auth";
+import { type ApiKeyScope, READ_FOR_WRITE } from "../../middleware/auth";
 import { inTransaction, prisma } from "../../lib/prisma";
 import { writeAudit } from "../audit/audit.service";
 import { createAndPostJournal, createJournal } from "../journals/journal.service";
@@ -50,7 +50,7 @@ export async function movements(companyId: string, opts: { to?: Date; from?: Dat
         ${opts.to ? Prisma.sql`AND g."transactionDate" <= ${at(opts.to)}` : Prisma.empty}
         ${d.costCentre ? Prisma.sql`AND g."costCentre" = ${d.costCentre}` : Prisma.empty}
         ${d.project ? Prisma.sql`AND g."project" = ${d.project}` : Prisma.empty}
-        ${d.branchId ? Prisma.sql`AND g."branchId" = ${d.branchId}` : Prisma.empty}
+        ${d.branchId ? Prisma.sql`AND g."branchId" IN (${Prisma.join(d.branchKeys ?? [d.branchId])})` : Prisma.empty}
       GROUP BY 1, 2, 3, 4, 5
     ) t JOIN "accounts" a ON a."id" = t."accountId"`;
   return rows.map((r) => ({ ...r, type: asType(r.type), journalType: r.journalType as JournalType, amount: r.debit + r.credit }));
@@ -344,7 +344,7 @@ export async function listDimensions(companyId: string) {
 
 export async function createDimension(companyId: string, input: { kind: "COST_CENTRE" | "PROJECT"; code: string; name: string }, actor: Actor = {}) {
   const code = input.code.trim();
-  if (await prisma.dimension.count({ where: { companyId, kind: input.kind, code } })) throw new Error(`${input.kind === "PROJECT" ? "Project" : "Cost centre"} ${code} already exists`);
+  if (await prisma.dimension.count({ where: { companyId, kind: input.kind, code } })) throw new Error(`${input.kind === "PROJECT" ? "Project" : "Class"} ${code} already exists`);
   const row = await prisma.dimension.create({ data: { companyId, kind: input.kind, code, name: input.name } });
   await auditBooks(companyId, actor, "CREATE", "Dimension", row.id, { kind: row.kind, code: row.code, name: row.name });
   return row;
@@ -361,7 +361,9 @@ export async function updateDimension(companyId: string, id: string, input: { na
 /** Profit and loss per cost centre, project or branch, from posted ledger lines. */
 export async function dimensionReport(companyId: string, kind: "COST_CENTRE" | "PROJECT" | "BRANCH" = "COST_CENTRE", range: { from?: Date; to?: Date } = {}) {
   const lines = await movements(companyId, range);
-  const pick = (l: (typeof lines)[number]) => (kind === "PROJECT" ? l.project : kind === "BRANCH" ? l.branchId : l.costCentre);
+  // The ERP posts a branch under its own id; both ids are one branch here.
+  const own = new Map(kind === "BRANCH" ? (await prisma.companyBranch.findMany({ where: { companyId }, select: { id: true, externalErpBranchId: true } })).map((b) => [b.externalErpBranchId, b.id]) : []);
+  const pick = (l: (typeof lines)[number]) => (kind === "PROJECT" ? l.project : kind === "BRANCH" ? l.branchId && (own.get(l.branchId) ?? l.branchId) : l.costCentre);
   const rows = dimensionProfitAndLoss(lines.map((l) => ({ key: pick(l) || "Unassigned", type: l.type, debit: l.debit, credit: l.credit })));
   const names = new Map<string, string>();
   if (kind === "BRANCH") {
@@ -625,7 +627,8 @@ export async function issueApiKey(
   input: { name: string; scopes?: ApiKeyScope[]; expiresAt?: Date; rateLimitPerMinute?: number },
   actor: Actor = {},
 ) {
-  const scopes = [...new Set(input.scopes?.length ? input.scopes : (["report:view"] as ApiKeyScope[]))];
+  const asked = input.scopes?.length ? input.scopes : (["report:view"] as ApiKeyScope[]);
+  const scopes = [...new Set(asked.flatMap((s) => [READ_FOR_WRITE[s] ?? s, s]))];
   if (input.expiresAt && input.expiresAt <= new Date()) throw new Error("The expiry date must be in the future");
   const rateLimitPerMinute = checkRateLimit(input.rateLimitPerMinute ?? 120);
   const token = randomBytes(24).toString("hex");

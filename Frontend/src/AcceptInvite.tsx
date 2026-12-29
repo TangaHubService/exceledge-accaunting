@@ -168,7 +168,7 @@ export function AcceptInvite({ onSignedIn }: { onSignedIn: (token: string, remem
           </h1>
           <p>Accept your invitation to start working in the books together.</p>
         </div>
-        <p className="ee-signin-hero-copy-foot">© 2026 Excel Edge CPA</p>
+        <p className="ee-signin-hero-copy-foot">© {new Date().getFullYear()} Excel Edge CPA</p>
       </aside>
 
       <main className="ee-signin-panel">

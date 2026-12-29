@@ -57,6 +57,7 @@ export type SetupSnapshot = {
   } | null;
   currency: { functionalCurrency: string | null; decimalPrecision: number | null } | null;
   localization: { taxAuthority: string | null; electronicInvoicingRequired: boolean | null } | null;
+  inventory?: { stockOwner: "ERP" | "ACCOUNTING"; hasStock: boolean } | null;
   defaults: Record<string, string | null> | null;
   years: Array<{
     id: string;
@@ -95,6 +96,8 @@ export type AgeingReport = {
   asOf: string;
   buckets: AgeingBucket[];
   lines: Array<{
+    /** Null for payments and credits not used yet */
+    invoiceId: string | null;
     customerId: string;
     customerCode: string;
     customerName: string;
@@ -255,6 +258,7 @@ export type CustomerTxnDetail = {
   date: string;
   dueDate?: string;
   status: "POSTED" | "REVERSED";
+  currency?: string;
   customer: { id: string; code: string; name: string };
   total: number;
   net?: number;
@@ -409,6 +413,9 @@ export type ArInvoiceRow = {
   description: string | null;
   tags?: string[];
   deliveryStatus?: "PRINT_LATER" | "SEND_LATER" | "PRINTED" | "SENT" | null;
+  /** When the customer first and last opened the invoice link */
+  firstViewedAt?: string | null;
+  lastViewedAt?: string | null;
 };
 
 export type ArInvoiceList = {
@@ -425,6 +432,8 @@ export type ArInvoiceDetail = {
   invoiceDate: string;
   dueDate: string;
   status: "POSTED" | "REVERSED";
+  firstViewedAt?: string | null;
+  lastViewedAt?: string | null;
   currency: string;
   net: Decimal;
   tax: Decimal;
@@ -448,7 +457,14 @@ export type ArInvoiceDetail = {
     tax: Decimal;
     accountId: string | null;
     itemId: string | null;
+    /** The billable time or bill line this line charges */
+    timeActivityId?: string | null;
+    billableLineId?: string | null;
+    costCentre?: string | null;
+    project?: string | null;
   }>;
+  /** Location of the whole invoice */
+  branchId?: string | null;
   updatedAt: string;
   sourceModule: string | null;
   sourceDocumentType: string | null;
@@ -593,6 +609,7 @@ export type SupplierTxnDetail = {
   date: string;
   dueDate?: string;
   status: string;
+  currency?: string;
   supplier: { id: string; code: string; name: string };
   total: number;
   net?: number;
@@ -1896,7 +1913,7 @@ export type CustomerCredits = {
 
 /* ── Products and services ─────────────────────────────── */
 
-export type ItemType = "SERVICE" | "NON_INVENTORY" | "INVENTORY";
+export type ItemType = "SERVICE" | "NON_INVENTORY" | "INVENTORY" | "BUNDLE";
 export type ItemAccountRef = { id: string; code: string; name: string } | null;
 
 export type ItemRow = {
@@ -1920,6 +1937,8 @@ export type ItemRow = {
   preferredSupplier: { id: string; name: string } | null;
   reorderPoint: number | null;
   quantity: number | null;
+  /** Still to arrive on open purchase orders */
+  onOrder: number | null;
   value: number | null;
   averageCost: number | null;
   stockStatus: "OK" | "LOW" | "OUT" | null;
@@ -1931,9 +1950,11 @@ export type ItemDetail = ItemRow & {
   createdAt: string;
   locations: Array<{ id: string; name: string; quantity: number; value: number }>;
   lastMovement: { movementDate: string; kind: string } | null;
+  /** What a bundle is made of */
+  components: Array<{ itemId: string; name: string; sku: string | null; type: ItemType; salesPrice: number | null; quantity: number }>;
 };
 
-export type ItemCounts = { active: number; inactive: number; service: number; nonInventory: number; inventory: number; lowStock: number; outOfStock: number };
+export type ItemCounts = { active: number; inactive: number; service: number; nonInventory: number; inventory: number; bundle: number; lowStock: number; outOfStock: number };
 
 export type ItemListPage = {
   rows: ItemRow[];
@@ -1946,3 +1967,15 @@ export type ItemListPage = {
 };
 
 export type ItemDuplicate = { id: string; name: string; sku: string | null; isActive: boolean; matched: Array<"name" | "sku"> };
+
+export type ArRefundSources = {
+  id: string;
+  refundNumber: string;
+  refundDate: string;
+  customerName: string;
+  accountName: string;
+  amount: number;
+  description: string | null;
+  journalId: string | null;
+  sources: Array<{ source: "CREDIT_NOTE" | "PAYMENT"; sourceId: string; number: string; amount: number }>;
+};

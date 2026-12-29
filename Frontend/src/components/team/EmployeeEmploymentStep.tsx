@@ -1,13 +1,12 @@
 import {
-  DEPARTMENT_OPTIONS,
   type EmployeeDraft,
   EMPLOYMENT_STATUS_OPTIONS,
   EMPLOYMENT_TYPE_OPTIONS,
-  MANAGER_OPTIONS,
   PROBATION_OPTIONS,
-  WORK_LOCATION_OPTIONS,
+  type StoredEmployee,
   WORK_SCHEDULE_OPTIONS,
-} from "../../lib/team-dummy";
+} from "../../lib/employees";
+import { useResource } from "../../lib/session";
 import { Select } from "../Select";
 import { Field } from "../ui";
 
@@ -20,31 +19,34 @@ export function EmployeeEmploymentStep({
   set,
   errors = {},
   onBlurField,
+  team,
 }: {
   draft: EmployeeDraft;
   set: <K extends keyof EmployeeDraft>(key: K, value: EmployeeDraft[K]) => void;
   errors?: FormErrors;
   onBlurField?: (key: keyof FormErrors) => void;
+  /** People already saved, to choose a manager and reuse their departments. */
+  team: StoredEmployee[];
 }) {
+  const branches = useResource<Array<{ id: string; name: string }>>("/api/v1/setup/branches");
+  const departments = [...new Set(team.map((e) => e.department).filter(Boolean))].sort();
   return (
     <div className="ee-team-step">
       <h3 className="ee-team-step-title">Employment details</h3>
       <div className="ee-cust-grid ee-cust-grid-2">
         <Field label="Employee ID">
-          <input className="input" value={draft.employeeId} readOnly />
+          <input className="input" value="Given when saved" readOnly />
         </Field>
         <Field label="Job title">
           <input className="input" value={draft.jobTitle} onChange={(e) => set("jobTitle", e.target.value)} placeholder="Enter job title" />
         </Field>
         <Field label="Department">
-          <Select
-            value={draft.department}
-            onChange={(v) => set("department", v)}
-            searchable={false}
-            options={DEPARTMENT_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-            placeholder="Select department"
-            aria-label="Department"
-          />
+          <input className="input" list="employee-departments" maxLength={80} value={draft.department} onChange={(e) => set("department", e.target.value)} />
+          <datalist id="employee-departments">
+            {departments.map((d) => (
+              <option key={d} value={d} />
+            ))}
+          </datalist>
         </Field>
         <Field label="Employment type">
           <Select
@@ -75,8 +77,7 @@ export function EmployeeEmploymentStep({
           <Select
             value={draft.workLocation}
             onChange={(v) => set("workLocation", v)}
-            searchable={false}
-            options={WORK_LOCATION_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+            options={[...(branches.data ?? []).map((b) => ({ value: b.name, label: b.name })), { value: "Remote", label: "Remote" }]}
             placeholder="Select location"
             aria-label="Work location"
           />
@@ -86,8 +87,9 @@ export function EmployeeEmploymentStep({
             value={draft.reportingManager}
             onChange={(v) => set("reportingManager", v)}
             searchable
-            options={MANAGER_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+            options={team.map((e) => ({ value: e.displayName, label: e.displayName, hint: e.jobTitle || undefined }))}
             placeholder="Select manager"
+            emptyText="No employees yet"
             aria-label="Reporting manager"
           />
         </Field>

@@ -1,7 +1,8 @@
 /**
  * Minimal PDF writer for printable documents (invoices, statements, reports). A4 portrait or landscape,
- * Helvetica, text and simple tables with page breaks; no images or embedded fonts.
+ * Helvetica, text and simple tables with page breaks, a JPEG logo and one accent colour; no embedded fonts.
  */
+import type { PdfImage } from "./jpeg";
 
 export type PdfColumn = { header: string; width: number; align?: "left" | "right" };
 
@@ -12,11 +13,13 @@ export type PdfBlock =
   | { kind: "table"; columns: PdfColumn[]; rows: string[][]; totals?: string[] }
   | { kind: "space"; height?: number };
 
-export type PdfDocument = { title: string; subtitle?: string; blocks: PdfBlock[]; footer?: string; landscape?: boolean };
+export type PdfDocument = { title: string; subtitle?: string; blocks: PdfBlock[]; footer?: string; landscape?: boolean; logo?: PdfImage; /** #rrggbb for the title and the line under it */ accent?: string };
 
 const PAGE_W = 595;
 const PAGE_H = 842;
 const MARGIN = 40;
+const LOGO_W = 120;
+const LOGO_H = 42;
 /** Approximate Helvetica advance widths (per 1000 units) for alignment and truncation. */
 function charWidth(ch: string) {
   if (/[0-9]/.test(ch)) return 556;
@@ -76,14 +79,37 @@ class PageWriter {
     this.ops = [];
     this.pages.push(this.ops);
     this.y = this.pageH - MARGIN;
-    this.text(this.doc.title, MARGIN, this.y - 14, 14, true);
+    const top = this.y;
+    const logo = this.doc.logo;
+    let textW = this.contentW;
+    if (logo) {
+      const scale = Math.min(LOGO_W / logo.width, LOGO_H / logo.height);
+      const [w, h] = [logo.width * scale, logo.height * scale];
+      this.ops.push(`q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${(this.pageW - MARGIN - w).toFixed(2)} ${(top - h).toFixed(2)} cm /Logo Do Q`);
+      textW -= w + 12;
+    }
+    this.coloured(() => this.text(logo ? fit(this.doc.title, textW, 14, true) : this.doc.title, MARGIN, this.y - 14, 14, true));
     this.y -= 20;
     if (this.doc.subtitle) {
-      this.text(this.doc.subtitle, MARGIN, this.y - 10, 9);
-      this.y -= 14;
+      if (logo) this.paragraph(this.doc.subtitle, 9, false, textW);
+      else {
+        this.text(this.doc.subtitle, MARGIN, this.y - 10, 9);
+        this.y -= 14;
+      }
     }
-    this.line(MARGIN, this.y - 2, this.pageW - MARGIN, this.y - 2);
+    if (logo) this.y = Math.min(this.y, top - LOGO_H - 4);
+    this.coloured(() => this.line(MARGIN, this.y - 2, this.pageW - MARGIN, this.y - 2));
     this.y -= 12;
+  }
+
+  /** Draws in the accent colour, then goes back to black. */
+  private coloured(draw: () => void) {
+    const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(this.doc.accent ?? "");
+    if (!hex) return draw();
+    const rgb = hex.slice(1).map((c) => (parseInt(c, 16) / 255).toFixed(3)).join(" ");
+    this.ops.push(`q ${rgb} rg ${rgb} RG`);
+    draw();
+    this.ops.push("Q");
   }
 
   ensure(height: number) {
@@ -98,13 +124,13 @@ class PageWriter {
     this.ops.push(`0.6 w ${x1.toFixed(2)} ${y1.toFixed(2)} m ${x2.toFixed(2)} ${y2.toFixed(2)} l S`);
   }
 
-  paragraph(text: string, size: number, bold: boolean) {
+  paragraph(text: string, size: number, bold: boolean, width = this.contentW) {
     const words = text.split(/\s+/).filter(Boolean);
     let current = "";
     const lines: string[] = [];
     for (const word of words) {
       const next = current ? `${current} ${word}` : word;
-      if (textWidth(next, size, bold) > this.contentW && current) {
+      if (textWidth(next, size, bold) > width && current) {
         lines.push(current);
         current = word;
       } else current = next;
@@ -112,7 +138,7 @@ class PageWriter {
     if (current) lines.push(current);
     for (const l of lines.length ? lines : [""]) {
       this.ensure(size + 4);
-      this.text(fit(l, this.contentW, size, bold), MARGIN, this.y - size, size, bold);
+      this.text(fit(l, width, size, bold), MARGIN, this.y - size, size, bold);
       this.y -= size + 4;
     }
   }
@@ -198,12 +224,19 @@ export function renderPdf(doc: PdfDocument): Buffer {
   objects[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
   objects[4] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>";
   const kids: string[] = [];
+  // The logo is one object that every page points to, after the page objects.
+  const logoId = 5 + w.pages.length * 2;
+  const images = doc.logo ? ` /XObject << /Logo ${logoId} 0 R >>` : "";
+  if (doc.logo) {
+    const { data, width, height, colours } = doc.logo;
+    objects[logoId] = `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /${colours === 1 ? "DeviceGray" : "DeviceRGB"} /BitsPerComponent 8 /Filter /DCTDecode /Length ${data.length} >>\nstream\n${data.toString("latin1")}\nendstream`;
+  }
   w.pages.forEach((ops, i) => {
     const pageId = 5 + i * 2;
     const contentId = pageId + 1;
     const stream = ops.join("\n");
     objects[contentId] = `<< /Length ${Buffer.byteLength(stream, "latin1")} >>\nstream\n${stream}\nendstream`;
-    objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w.pageW} ${w.pageH}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`;
+    objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w.pageW} ${w.pageH}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${images} >> /Contents ${contentId} 0 R >>`;
     kids.push(`${pageId} 0 R`);
   });
   objects[2] = `<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${kids.length} >>`;

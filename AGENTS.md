@@ -7,7 +7,7 @@ Accounting app for Rwandan businesses, linked to the Excel Edge ERP. `Backend`: 
 - Posted entries are never edited or deleted; reverse them. Database triggers enforce this.
 - Nothing posts to receivables, payables or inventory control accounts except the module that owns the subledger.
 - A document, its journal and its subledger commit together (`inTransaction`).
-- The ERP owns stock. App invoices never move stock or cost of sales.
+- Each company keeps stock in one place (`InventoryAccountingSettings.stockOwner`), fixed once stock exists. `ERP`: app documents never move stock or cost of sales. `ACCOUNTING`: invoices, bills, credits and their voids move stock and post its cost in the same transaction (`inventory/own-stock.service.ts`), and ERP stock events are refused.
 - Ageing must equal the control account on any date, in the functional currency.
 - VAT comes from tax codes on lines. Confirm tax rules with RRA before coding them.
 - Every query filters by `companyId`.

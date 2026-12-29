@@ -6,6 +6,7 @@ import type { getAccountLedger } from "../gl/gl.service";
 import type { ageingReport as arAgeing } from "../ar/ar.service";
 import type { ageingReport as apAgeing, withholdingReport } from "../ap/ap.service";
 import type { vatReport } from "../tax/tax.service";
+import type { DetailReport } from "./detail-reports.service";
 
 const day = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString().slice(0, 10) : "");
 
@@ -303,5 +304,20 @@ export async function withholdingDocument(companyId: string, w: Awaited<ReturnTy
         totals: { supplierName: "Total", grossSettled: w.totalSettled, withholdingTax: w.totalWithheld, netPaid: w.totalSettled - w.totalWithheld },
       },
     ],
+  } satisfies ReportDocument;
+}
+
+/** Any report the server lays out with its own columns. Only columns in one currency are added up. */
+export async function detailDocument(companyId: string, title: string, r: DetailReport, from?: Date, to?: Date) {
+  const head = await heading(companyId, title, from || to ? `${from ? day(from) : "Start"} to ${day(to ?? new Date())}` : "All dates");
+  const columns = r.columns.map((c) => ({ key: c.key, header: c.label, type: c.kind === "number" || c.kind === "money" ? ("money" as const) : c.kind }));
+  const total = (key: string) => r.rows.reduce((s, row) => s + (Number(row[key]) || 0), 0);
+  const totals = r.totals.length && r.rows.length ? { [(columns.find((c) => !c.type) ?? columns[0]).key]: "Total", ...Object.fromEntries(r.totals.map((k) => [k, total(k)])) } : undefined;
+  return {
+    ...head,
+    filename: `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${day(to ?? new Date())}`,
+    sections: [{ columns, rows: r.rows as ReportRow[], totals }],
+    landscape: columns.length > 6,
+    notes: r.notes,
   } satisfies ReportDocument;
 }

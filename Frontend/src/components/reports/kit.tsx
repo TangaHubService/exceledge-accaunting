@@ -1,106 +1,11 @@
-import { BarChart3, Building2, ChevronDown, ChevronUp, FilePen, FileText, Landmark, ListFilter, MessageSquareText, PanelLeftClose, PanelLeftOpen, Plus, ReceiptText, ScrollText, X } from "lucide-react";
+import { BarChart3, Building2, ChevronDown, FilePen, FileText, Landmark, ListFilter, Plus, ReceiptText, ScrollText, X } from "lucide-react";
 import { type LucideIcon } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { ALL_REPORTS, feedback, reportHref } from "../../lib/reports";
-import { isPathActive, Link, navigate, setQueryParam, useLocation } from "../../lib/router";
-import { useFeedback } from "../feedback";
+import { ALL_REPORTS, reportHref } from "../../lib/reports";
+import { Link, navigate, setQueryParam,} from "../../lib/router";
 import { Menu } from "../ui";
 
 /* ── Sidebar ────────────────────────────────────────────── */
-
-const NAV = [
-  { label: "Standard reports", to: "/reports/standard" },
-  { label: "Custom reports", to: "/reports/custom" },
-  { label: "Management reports", to: "/reports/management" },
-  { label: "KPIs", to: "/reports/kpis" },
-  { label: "Dashboards", to: "/reports/dashboards" },
-  { label: "Spreadsheet sync", to: "/reports/spreadsheet-sync" },
-  { label: "Performance centre", to: "/reports/performance" },
-];
-const PLANNING = [
-  { label: "Cash flow overview", to: "/reports/cash-flow" },
-  { label: "Cash flow planner", to: "/reports/cash-flow-planner" },
-  { label: "Budgets", to: "/budgets" },
-  { label: "Forecasts", to: "/reports/forecasts" },
-];
-
-/** Paths inside the Reports section; forecast editors take the full width. */
-export function isReportsPath(path: string) {
-  return path === "/budgets" || path === "/reports" || path.startsWith("/reports/");
-}
-export function showsReportsSidebar(path: string) {
-  return isReportsPath(path) && !/^\/reports\/forecasts\/.+/.test(path);
-}
-
-function activeNav(path: string) {
-  const planning = PLANNING.find((p) => isPathActive(path, p.to));
-  if (planning) return planning.to;
-  const direct = NAV.find((n) => isPathActive(path, n.to));
-  if (direct) return direct.to;
-  // Older report pages (statements, ageing, trial balance…) sit under Standard reports.
-  return "/reports/standard";
-}
-
-const COLLAPSE_KEY = "ee.reports.sidebarCollapsed";
-
-export function ReportsSidebar() {
-  const { path } = useLocation();
-  const current = activeNav(path);
-  const [planningOpen, setPlanningOpen] = useState(true);
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem(COLLAPSE_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
-
-  function toggle() {
-    setCollapsed((c) => {
-      try {
-        localStorage.setItem(COLLAPSE_KEY, c ? "0" : "1");
-      } catch {
-        /* the preference just won't stick */
-      }
-      return !c;
-    });
-  }
-
-  if (collapsed) {
-    return (
-      <aside className="rp-dock collapsed no-print" aria-label="Reports and analytics">
-        <button type="button" className="rp-dock-toggle" onClick={toggle} aria-label="Expand reports menu" title="Expand menu">
-          <PanelLeftOpen size={18} aria-hidden="true" />
-        </button>
-      </aside>
-    );
-  }
-
-  const link = (item: { label: string; to: string }, sub = false) => (
-    <Link key={item.to} to={item.to} className={`rp-dock-link ${sub ? "sub" : ""} ${current === item.to ? "on" : ""}`} aria-current={current === item.to ? "page" : undefined}>
-      {item.label}
-    </Link>
-  );
-
-  return (
-    <aside className="rp-dock no-print" aria-label="Reports and analytics">
-      <div className="rp-dock-head">
-        <span>Reports &amp; analytics</span>
-        <button type="button" className="rp-dock-toggle" onClick={toggle} aria-label="Collapse reports menu" title="Collapse menu">
-          <PanelLeftClose size={17} aria-hidden="true" />
-        </button>
-      </div>
-      <nav>
-        {NAV.map((n) => link(n))}
-        <button type="button" className="rp-dock-link rp-dock-group" onClick={() => setPlanningOpen((o) => !o)} aria-expanded={planningOpen}>
-          Financial planning
-          {planningOpen ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
-        </button>
-        {planningOpen && PLANNING.map((n) => link(n, true))}
-      </nav>
-    </aside>
-  );
-}
 
 /* ── Modal shell ────────────────────────────────────────── */
 
@@ -257,62 +162,11 @@ export function CreateReportButton() {
   );
 }
 
-export function AskQuestion({ children = "Ask a question", beta }: { children?: ReactNode; beta?: boolean }) {
+export function AskQuestion({ children = "Ask a question", button }: { children?: ReactNode; button?: boolean }) {
   return (
-    <button type="button" className={beta ? "rp-btn" : "rp-link rp-ask"} onClick={() => setQueryParam("assistant", "1")}>
+    <button type="button" className={button ? "rp-btn" : "rp-link rp-ask"} onClick={() => setQueryParam("assistant", "1")}>
       {children}
-      {beta && <span className="rp-beta">BETA</span>}
     </button>
-  );
-}
-
-/* ── Give feedback ──────────────────────────────────────── */
-
-export function GiveFeedback() {
-  const { toast } = useFeedback();
-  const [open, setOpen] = useState(false);
-  const [text, setText] = useState("");
-  const [error, setError] = useState("");
-  return (
-    <>
-      <button type="button" className="rp-link rp-feedback" onClick={() => setOpen(true)}>
-        <MessageSquareText size={19} aria-hidden="true" /> Give feedback
-      </button>
-      {open && (
-        <Modal
-          title="Give feedback"
-          width={520}
-          onClose={() => setOpen(false)}
-          footer={
-            <>
-              <button type="button" className="rp-btn" onClick={() => setOpen(false)}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="rp-btn rp-btn-primary"
-                onClick={() => {
-                  if (!text.trim()) return setError("Tell us what you think before sending.");
-                  feedback(text.trim());
-                  setText("");
-                  setError("");
-                  setOpen(false);
-                  toast("Thanks. Your feedback is saved on this device.");
-                }}
-              >
-                Save
-              </button>
-            </>
-          }
-        >
-          <label className="rp-field">
-            <span>What would make this page better?</span>
-            <textarea rows={4} value={text} onChange={(e) => setText(e.target.value)} aria-invalid={Boolean(error)} />
-            {error && <small className="rp-error">{error}</small>}
-          </label>
-        </Modal>
-      )}
-    </>
   );
 }
 

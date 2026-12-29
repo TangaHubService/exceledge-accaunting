@@ -3,7 +3,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { defaultsFor } from "../src/lib/documents";
 import { prisma } from "../src/lib/prisma";
+import { pinToday } from "./clock";
 import { activateCompany, resetCompany } from "./helpers";
+
+pinToday("2026-11-25");
 
 const app = createApp();
 const orgId = 94095;

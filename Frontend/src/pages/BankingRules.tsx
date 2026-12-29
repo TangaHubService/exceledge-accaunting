@@ -169,7 +169,6 @@ export function BankingRules() {
 
   return (
     <div className="ee-rules-container">
-      {/* Top breadcrumb matching mockup 69 */}
       <div className="ee-rules-top-bar">
         <span>Accounting</span>
         <span style={{ margin: "0 6px" }}>/</span>
@@ -205,7 +204,6 @@ export function BankingRules() {
         </div>
       </div>
 
-      {/* Tabs matching mockup 69 */}
       <div className="ee-rules-tabs">
         <button
           type="button"
@@ -223,7 +221,6 @@ export function BankingRules() {
         </button>
       </div>
 
-      {/* Filter toolbar matching mockup 69 */}
       <div className="ee-table-toolbar">
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <div className="ee-search-input-wrap">
@@ -256,9 +253,8 @@ export function BankingRules() {
 
       </div>
 
-      {/* Table matching mockup 69 */}
-      <div className="ee-mockup-table-wrap">
-        <table className="ee-mockup-table">
+      <div className="ee-list-table-wrap">
+        <table className="ee-list-table">
           <thead>
             <tr>
               <th>
@@ -322,7 +318,6 @@ export function BankingRules() {
         </div>
       </div>
 
-      {/* Drawer: Create rule matching mockup 70 */}
       {form ? (
         <>
           <div className="ee-drawer-backdrop" onClick={() => setForm(null)} />

@@ -1,3 +1,4 @@
+import { useTags } from "../../components/txn/tags";
 import { Printer, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { AddCustomerDrawer } from "../../components/customers/AddCustomerDrawer";
@@ -10,10 +11,12 @@ import {
   previewLines,
   type ProductLine,
   productColumns,
+  filledProductLines,
   productLinesPayload,
   productLinesSchema,
   productTax,
   productTotal,
+  openBundles,
 } from "../../components/txn/lines";
 import {
   AttachmentBox,
@@ -26,6 +29,7 @@ import {
   PartySelect,
   type PickedFile,
   RecurringModal,
+  type RecurringPayload,
   SplitButton,
   TextArea,
   TField,
@@ -36,8 +40,8 @@ import {
   useValidation,
   ValidationSummary,
 } from "../../components/txn/TxnKit";
-import { financialAccountOptions, useFinancialAccounts } from "../../lib/banking";
-import { usePartyCurrency } from "../../lib/company";
+import { depositOptions, financialAccountOptions, UNDEPOSITED, useFinancialAccounts } from "../../lib/banking";
+import { useCompany, usePartyCurrency } from "../../lib/company";
 import { amount, date, isoDay } from "../../lib/format";
 import { navigate, useLocation } from "../../lib/router";
 import { usePreferences } from "../../lib/preferences";
@@ -240,7 +244,7 @@ export function ReceivePaymentForm() {
           amount: received,
           reference: form.reference.trim() || undefined,
           description: form.memo.trim() || undefined,
-          financialAccountId: form.depositTo || undefined,
+          ...(form.depositTo === UNDEPOSITED ? { holdForDeposit: true } : { financialAccountId: form.depositTo || undefined }),
           allocations: allocations.length ? allocations : undefined,
           allowOverpayment: appliedTotal < received ? true : undefined,
         }),
@@ -265,7 +269,7 @@ export function ReceivePaymentForm() {
       title="Receive Payment"
       kind="payment"
       onClose={() => navigate("/invoices")}
-      actions={["feedback", "help", "close"]}
+      actions={["help", "close"]}
       footer={
         <TxnFooter
           left={<CancelButton tone="blue" onClick={() => navigate("/invoices")} />}
@@ -324,8 +328,8 @@ export function ReceivePaymentForm() {
           <TField label="Reference no." error={v.errors.reference} className="w-md">
             <input className="txn-input" value={form.reference} onChange={(e) => set("reference", e.target.value)} />
           </TField>
-          <TField label="Deposit To" className="w-md" hint={!banks.data?.length ? "Uses the default account for the payment method" : undefined}>
-            <Select value={form.depositTo} onChange={(a) => set("depositTo", a)} options={financialAccountOptions(banks.data ?? [])} placeholder="Choose an account" />
+          <TField label="Deposit To" className="w-md" hint={form.depositTo === UNDEPOSITED ? "Kept aside until you record the bank deposit" : !banks.data?.length ? "Uses the default account for the payment method" : undefined}>
+            <Select value={form.depositTo} onChange={(a) => set("depositTo", a)} options={depositOptions(banks.data ?? [])} placeholder="Choose an account" />
           </TField>
           <TField label="Amount received" required error={v.errors.amountReceived} className="w-md" >
             <input
@@ -533,6 +537,8 @@ type LineForm = EmailState & {
   invoiceId: string;
   /** Amounts on the lines include tax */
   inclusive: boolean;
+  /** Credits and refunds: stock items on the lines go back in stock */
+  returnItems: boolean;
   lines: ProductLine[];
 };
 
@@ -543,6 +549,7 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
   const { query } = useLocation();
   const banks = useFinancialAccounts();
   const { options: productOptions, items } = useProductOptions();
+  const { ownsStock } = useCompany();
   const v = useValidation();
   const blank = (): LineForm => ({
     customerId: "",
@@ -559,6 +566,7 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
     credit: "",
     invoiceId: "",
     inclusive: false,
+    returnItems: true,
     lines: [emptyProductLine(), emptyProductLine()],
   });
   const [form, setForm] = useState<LineForm>(blank);
@@ -581,6 +589,7 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
   const refundable = kind === "refund-receipt" ? (credits.data?.credits ?? []).filter((c) => c.type !== "DEPOSIT") : [];
   const credit = refundable.find((c) => `${c.type}:${c.id}` === form.credit);
   const openInvoices = kind === "credit-note" ? (credits.data?.invoices ?? []).filter((i) => !i.isOpening) : [];
+  const dims = useTags();
   const lineTax = useLineTaxCodes("sales", form.date);
   const taxExempt = Boolean(customer?.taxExempt);
   const subtotal = productTotal(form.lines);
@@ -604,13 +613,27 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
     ...(credit ? {} : { lines: productLinesSchema({ items }) }),
   });
 
+  /** Where the money goes: a bank or cash account, undeposited funds, or the default account when nothing is chosen. */
+  const into = form.account === UNDEPOSITED ? { holdForDeposit: true } : { financialAccountId: form.account || undefined };
+  const linesBody = () => productLinesPayload(form.lines, productOptions, items).map((l) => (taxable && !taxExempt ? { ...l, taxInclusive: form.inclusive && l.taxCode ? true : undefined } : { ...l, taxCode: null }));
+
+  /** The same content without its date, for a recurring template. Refunds pay money out, so they stay with a person. */
+  const recurringBody = (): RecurringPayload | undefined => {
+    const base = { customerId: form.customerId, ...dims.body, lines: linesBody() };
+    const description = form.statementMessage.trim() || form.memo.trim() || undefined;
+    if (kind === "credit-note") return { ...base, reason: form.message.trim() || "Customer credit", returnItems: form.returnItems, description };
+    if (kind === "sales-receipt") return { ...base, method: form.method || undefined, ...into, description: form.message.trim() || description };
+    if (kind === "delayed-charge" || kind === "delayed-credit") return { ...base, memo: form.memo, note: form.message };
+    return undefined;
+  };
+
   async function post(): Promise<{ id: string; number: string; posted: boolean }> {
-    const lines = productLinesPayload(form.lines, productOptions, items).map((l) => (taxable && !taxExempt ? { ...l, taxInclusive: form.inclusive && l.taxCode ? true : undefined } : { ...l, taxCode: null }));
+    const lines = linesBody();
     const description = form.statementMessage.trim() || form.memo.trim() || undefined;
     if (kind === "credit-note") {
       const note = await api<{ id: string; creditNoteNumber: string }>("/api/v1/ar/credit-notes", {
         method: "POST",
-        body: JSON.stringify({ customerId: form.customerId, noteDate: form.date, reason: form.message.trim() || "Customer credit", invoiceId: form.invoiceId || undefined, lines, description: description ?? lines.map((l) => l.description).join("; ").slice(0, 500) }),
+        body: JSON.stringify({ customerId: form.customerId, noteDate: form.date, reason: form.message.trim() || "Customer credit", invoiceId: form.invoiceId || undefined, returnItems: form.returnItems, ...dims.body, lines, description: description ?? lines.map((l) => l.description).join("; ").slice(0, 500) }),
       });
       return { id: note.id, number: note.creditNoteNumber, posted: true };
     }
@@ -620,9 +643,10 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
         body: JSON.stringify({
           customerId: form.customerId,
           date: form.date,
+          ...dims.body,
           lines,
           method: form.method,
-          financialAccountId: form.account || undefined,
+          ...into,
           reference: form.reference.trim() || undefined,
           description: form.message.trim() || description,
         }),
@@ -640,14 +664,14 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
           method: toBankMethod(form.method),
           reference: form.reference.trim() || undefined,
           description: form.message.trim() || `Refund to ${customer?.name ?? "customer"}`,
-          ...(credit ? { sources: [{ source: credit.type, sourceId: credit.id, amount: credit.available }] } : { lines }),
+          ...(credit ? { sources: [{ source: credit.type, sourceId: credit.id, amount: credit.available }] } : { lines, returnItems: form.returnItems, ...dims.body }),
         }),
       });
       return { id: t.id, number: t.refundNumber, posted: true };
     }
     const doc = await api<{ id: string; number: string }>(`/api/v1/commercial/${kind}`, {
       method: "POST",
-      body: JSON.stringify({ number: form.number, customerId: form.customerId, docDate: form.date, memo: form.memo, note: form.message, lines }),
+      body: JSON.stringify({ number: form.number, customerId: form.customerId, docDate: form.date, memo: form.memo, note: form.message, ...dims.body, lines }),
     });
     takeNumber(kind, doc.number, cfg.sequenceStart);
     return { id: doc.id, number: doc.number, posted: false };
@@ -656,6 +680,7 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
   async function save(after: "stay" | "new" | "close" | "send") {
     setError("");
     if (!(await v.validate(schema, form))) return;
+    if (!credit && !(await dims.confirmMissing(filledProductLines(form.lines)))) return;
     setBusy(true);
     try {
       const result = await post();
@@ -688,7 +713,8 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
     }
   }
 
-  const columns = productColumns(productOptions, items, { date: showDate && Boolean(formPrefs.values.serviceDate), sku: Boolean(productPrefs.values.sku), qty: productPrefs.values.quantity !== false, taxOptions: taxable ? lineTax.options : undefined });
+  const returnable = ownsStock && (kind === "credit-note" || kind === "refund-receipt") && form.lines.some((l) => items.some((i) => i.type === "INVENTORY" && `item:${i.id}` === l.product));
+  const columns = productColumns(productOptions, items, { date: showDate && Boolean(formPrefs.values.serviceDate), sku: Boolean(productPrefs.values.sku), qty: productPrefs.values.quantity !== false, taxOptions: taxable ? lineTax.options : undefined }).concat(dims.columns<ProductLine>());
   const saveDisabled = kind === "refund-receipt" && !form.customerId;
 
   const footerRight = (() => {
@@ -720,7 +746,7 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
       title={`${cfg.title} #${form.number}`}
       kind={kind as TxnKind}
       onClose={() => navigate("/invoices")}
-      actions={["feedback", "settings", "help", "close"]}
+      actions={["settings", "help", "close"]}
       footer={
         <TxnFooter
           left={<CancelButton onClick={() => navigate("/invoices")} />}
@@ -795,7 +821,7 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
               <Select
                 value={form.account}
                 onChange={(a) => set("account", a)}
-                options={financialAccountOptions(banks.data ?? [])}
+                options={kind === "sales-receipt" ? depositOptions(banks.data ?? []) : financialAccountOptions(banks.data ?? [])}
                 placeholder={kind === "sales-receipt" ? "Cash and cash equivalents" : "Choose an account"}
                 invalid={Boolean(v.errors.account)}
               />
@@ -818,24 +844,31 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
           </TField>
         </div>
       ) : null}
-      {taxable && !credit && lineTax.options ? (
+      {!credit && (dims.field || (taxable && lineTax.options)) ? (
         <div className="txn-row">
-          <TField label="Amounts are" className="w-md">
+          {dims.field}
+          {taxable && lineTax.options ? <TField label="Amounts are" className="w-md">
             <Select value={form.inclusive ? "in" : "ex"} onChange={(x) => set("inclusive", x === "in")} options={[{ value: "ex", label: "Exclusive of tax" }, { value: "in", label: "Inclusive of tax" }]} searchable={false} />
-          </TField>
+          </TField> : null}
         </div>
       ) : null}
       {credit ? null : (
         <LineGrid
           columns={columns}
           rows={form.lines}
-          onChange={(rows) => set("lines", rows)}
+          onChange={(rows) => set("lines", openBundles(rows, items, productOptions, taxable ? lineTax.options : undefined))}
           newRow={emptyProductLine}
           errors={v.errors}
           copy={false}
           minRows={1}
         />
       )}
+      {!credit && returnable ? (
+        <label className="checkbox" style={{ margin: "14px 0 18px", gap: 8 }}>
+          <input type="checkbox" checked={form.returnItems} onChange={(e) => set("returnItems", e.target.checked)} />
+          <span>Put the returned items back in stock. Clear this if the goods are damaged or are not coming back.</span>
+        </label>
+      ) : null}
       {kind === "refund-receipt" && !credit ? <p className="muted" style={{ marginTop: -12 }}>The refund posts to sales returns and takes the VAT back off what you owe.</p> : null}
 
       <div className="txn-lower">
@@ -885,7 +918,7 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
       {isDelayed ? <p className="muted">Delayed {kind === "delayed-credit" ? "credits" : "charges"} don't post to the books — add them to the customer's next invoice.</p> : null}
       <Privacy />
 
-      {recurring ? <RecurringModal kind={kind as TxnKind} defaultName={`${customer?.name ?? cfg.title} recurring`} onClose={() => setRecurring(false)} /> : null}
+      {recurring ? <RecurringModal kind={kind as TxnKind} defaultName={`${customer?.name ?? cfg.title} recurring`} partyName={customer?.name} amount={total} template={recurringBody()} onClose={() => setRecurring(false)} /> : null}
       {preview ? (
         <PreviewModal onClose={() => setPreview(false)}>
           <DocPreview

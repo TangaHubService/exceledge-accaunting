@@ -3,7 +3,8 @@ import type { Prisma } from "@prisma/client";
 import { HttpError } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
 
-type Policy = { scope: "company" | "user"; view: AccountingCapability; manage: AccountingCapability };
+/** A null permission means anyone who works in the company. */
+type Policy = { scope: "company" | "user"; view: AccountingCapability | null; manage: AccountingCapability | null };
 
 const REPORTS: Policy = { scope: "company", view: "report:view", manage: "report:view" };
 const MINE: Policy = { scope: "user", view: "report:view", manage: "report:view" };
@@ -25,6 +26,8 @@ export const COLLECTIONS: Record<string, Policy> = {
   "performance-layout": MINE,
   statement: { scope: "company", view: "ar:view", manage: "ar:manage" },
   recurring: { scope: "company", view: "report:view", manage: "journal:create" },
+  /** One person's bookmarks and pinned menu groups. */
+  menu: { scope: "user", view: null, manage: null },
   settings: { scope: "company", view: "setup:view", manage: "setup:prepare" },
 };
 
@@ -39,8 +42,8 @@ function policyFor(collection: string) {
 /** The signed-in person and their effective permission check (custom role or ERP role). */
 export type WorkspaceUser = { userId: number; can: (capability: AccountingCapability) => boolean };
 
-function assertAllowed(user: WorkspaceUser, capability: AccountingCapability) {
-  if (!user.can(capability)) throw new HttpError(403, `Missing capability: ${capability}`);
+function assertAllowed(user: WorkspaceUser, capability: AccountingCapability | null) {
+  if (capability && !user.can(capability)) throw new HttpError(403, `Missing capability: ${capability}`);
 }
 
 const ownerFor = (policy: Policy, userId: number) => (policy.scope === "user" ? userId : 0);
@@ -60,7 +63,7 @@ export async function listRecords(companyId: string, collection: string, user: W
 export async function bootstrap(companyId: string, user: WorkspaceUser) {
   const out: Record<string, unknown[]> = {};
   for (const [collection, policy] of Object.entries(COLLECTIONS)) {
-    if (user.can(policy.view)) out[collection] = await listRecords(companyId, collection, user);
+    if (!policy.view || user.can(policy.view)) out[collection] = await listRecords(companyId, collection, user);
   }
   return out;
 }

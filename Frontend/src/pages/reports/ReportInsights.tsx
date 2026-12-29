@@ -1,7 +1,7 @@
-import { CheckCircle2, Database, FileSpreadsheet, Printer, ArrowLeftRight } from "lucide-react";
+import { Printer,} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { ChartError, ChartTable, Gauge, SERIES, type Series, StatTile, TimeChart } from "../../components/reports/charts";
-import { CreateReportButton, GiveFeedback, Modal, PageTitle, RpSelect } from "../../components/reports/kit";
+import { PageTitle, RpSelect } from "../../components/reports/kit";
 import { useFeedback } from "../../components/feedback";
 import { EmptyState, ErrorState, PageHeader, SkeletonRows } from "../../components/ui";
 import { useCompany } from "../../lib/company";
@@ -247,7 +247,7 @@ function DashboardBody({ id, period, compact }: { id: DashboardId; period: Perio
 export function Dashboards() {
   return (
     <div className="rp-page">
-      <PageTitle title="Dashboards" actions={<GiveFeedback />} />
+      <PageTitle title="Dashboards" />
       <div className="rp-dash-grid">
         {DASHBOARDS.map((d) => (
           <Link key={d.id} to={`/reports/dashboards/${d.id}`} className="rp-dash-card">
@@ -456,132 +456,66 @@ export function ManagementPreview({ id }: { id: string }) {
   );
 }
 
-/* ── Spreadsheet sync (184–185) ─────────────────────────── */
-
-const SYNC_ROWS: Array<{ label: string; excel: boolean; sheets: boolean }> = [
-  { label: "Run reports with your data", excel: true, sheets: true },
-  { label: "Run multi-company reports", excel: true, sheets: true },
-  { label: "Edit and sync data", excel: true, sheets: false },
-  { label: "Create and sync budgets", excel: true, sheets: false },
-];
+/* ── Spreadsheets ───────────────────────────────────────── */
 
 const EXPORTS = [
-  { label: "Financial statements", path: "/api/v1/books/statements", file: "financial-statements" },
-  { label: "Trial balance", path: "/api/v1/books/trial-balance", file: "trial-balance" },
-  { label: "Accounts receivable ageing", path: "/api/v1/ar/ageing", file: "ar-ageing" },
-  { label: "Accounts payable ageing", path: "/api/v1/ap/ageing", file: "ap-ageing" },
+  { label: "Financial statements", detail: "Profit and loss, balance sheet and cash flow for this year to today", path: "/api/v1/books/statements", file: "financial-statements" },
+  { label: "Trial balance", detail: "Every account's balance today", path: "/api/v1/books/trial-balance", file: "trial-balance" },
+  { label: "What customers owe you", detail: "Open invoices by age", path: "/api/v1/ar/ageing", file: "receivables-ageing" },
+  { label: "What you owe suppliers", detail: "Open bills by age", path: "/api/v1/ap/ageing", file: "payables-ageing" },
 ];
+const EXPORT_FILES = [
+  { format: "xlsx", label: "Excel" },
+  { format: "csv", label: "CSV" },
+] as const;
 
-function SyncModal({ target, onClose }: { target: "Excel" | "Google Sheets"; onClose: () => void }) {
+export function Spreadsheets() {
   const { download } = useSession();
   const { toast } = useFeedback();
   const [busy, setBusy] = useState<string | null>(null);
-  const format = target === "Excel" ? "xlsx" : "csv";
-  return (
-    <Modal title={`Sync with ${target}`} width={620} onClose={onClose} footer={<button type="button" className="rp-btn" onClick={onClose}>Close</button>}>
-      <p className="rp-notice">Live two-way sync isn't connected yet. For now, download a report as a {target === "Excel" ? "workbook" : "CSV file to import into Google Sheets"}.</p>
-      <ul className="rp-export-list">
-        {EXPORTS.map((e) => (
-          <li key={e.path}>
-            <span>{e.label}</span>
-            <button
-              type="button"
-              className="rp-btn"
-              disabled={busy !== null}
-              onClick={() => {
-                setBusy(e.path);
-                download(`${e.path}?format=${format}`, `${e.file}.${format}`)
-                  .then(() => toast(`${e.label} downloaded.`))
-                  .catch((err: Error) => toast(err.message, { error: true }))
-                  .finally(() => setBusy(null));
-              }}
-            >
-              {busy === e.path ? "Preparing…" : "Download"}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </Modal>
-  );
-}
-
-export function SpreadsheetSync() {
-  const [target, setTarget] = useState<"Excel" | "Google Sheets" | null>(null);
   return (
     <div className="rp-page">
-      <div className="rp-toolbar rp-toolbar-end">
-        <CreateReportButton />
-      </div>
-      <section className="rp-sync">
-        <div>
-          <h1>Get deeper insights with Spreadsheet Sync</h1>
-          <p>Securely send data back and forth between your ERP and your spreadsheet for up-to-date data and custom insights.</p>
-          <table className="rp-sync-table">
-            <thead>
-              <tr>
-                <td />
-                <th scope="col">
-                  <FileSpreadsheet size={26} color="#1d6b3a" aria-hidden="true" /> Excel
-                </th>
-                <th scope="col">
-                  <FileSpreadsheet size={26} color="#188038" aria-hidden="true" /> Google Sheets
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {SYNC_ROWS.map((r) => (
-                <tr key={r.label}>
-                  <th scope="row">{r.label}</th>
-                  <td>{r.excel ? <CheckCircle2 size={24} fill="#1238e6" color="#fff" aria-label="Included" /> : <span className="rp-sr">Not included</span>}</td>
-                  <td>{r.sheets ? <CheckCircle2 size={24} fill="#1238e6" color="#fff" aria-label="Included" /> : <span className="rp-sr">Not included</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="rp-sync-actions">
-            <button type="button" className="rp-btn" onClick={() => setTarget("Excel")}>
-              Sync with Excel
-            </button>
-            <span>Or</span>
-            <button type="button" className="rp-btn" onClick={() => setTarget("Google Sheets")}>
-              Sync with Google Sheets
-            </button>
-          </div>
-        </div>
-        <div className="rp-sync-art" aria-hidden="true">
-          <div className="rp-laptop">
-            <div className="rp-laptop-bar" />
-            <table>
-              <thead>
-                <tr><th /><th>Actual</th><th>Budget</th></tr>
-              </thead>
-              <tbody>
-                <tr><td>Revenue</td><td>1,245,600</td><td>1,300,000</td></tr>
-                <tr><td>Cost of sales</td><td>(512,800)</td><td>(520,000)</td></tr>
-                <tr className="b"><td>Gross profit</td><td>732,800</td><td>780,000</td></tr>
-                <tr><td>Salaries and wages</td><td>(214,000)</td><td>(220,000)</td></tr>
-                <tr><td>Rent</td><td>(36,000)</td><td>(36,000)</td></tr>
-                <tr><td>Utilities</td><td>(12,900)</td><td>(13,500)</td></tr>
-                <tr className="b"><td>Operating profit</td><td>421,900</td><td>460,500</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <div className="rp-laptop-base" />
-          <div className="rp-sync-card">
-            <strong>Spreadsheet Sync</strong>
-            <div>
-              <FileSpreadsheet size={40} color="#1d6b3a" />
-              <ArrowLeftRight size={30} color="#0f1b4d" />
+      <PageHeader
+        title="Spreadsheets"
+        description="Download your figures to work on in Excel, Google Sheets or another spreadsheet. Changes you make in the file don't come back into your books."
+        actions={<Link to="/export-data" className="rp-btn">Export lists and transactions</Link>}
+      />
+      <section className="rp-card">
+        <ul className="rp-export-list">
+          {EXPORTS.map((e) => (
+            <li key={e.path}>
               <span>
-                <Database size={36} color="#0f1b4d" />
-                <b>ERP</b>
+                <b>{e.label}</b>
+                <br />
+                <span className="rp-muted">{e.detail}</span>
               </span>
-            </div>
-          </div>
-        </div>
+              <span className="rp-actions">
+                {EXPORT_FILES.map((x) => {
+                  const id = `${e.path}:${x.format}`;
+                  return (
+                    <button
+                      key={x.format}
+                      type="button"
+                      className="rp-btn"
+                      disabled={busy !== null}
+                      aria-label={`Download ${e.label} as ${x.label}`}
+                      onClick={() => {
+                        setBusy(id);
+                        download(`${e.path}?format=${x.format}`, `${e.file}.${x.format}`)
+                          .then(() => toast(`${e.label} downloaded.`))
+                          .catch((err: Error) => toast(err.message, { error: true }))
+                          .finally(() => setBusy(null));
+                      }}
+                    >
+                      {busy === id ? "Preparing…" : x.label}
+                    </button>
+                  );
+                })}
+              </span>
+            </li>
+          ))}
+        </ul>
       </section>
-      {target && <SyncModal target={target} onClose={() => setTarget(null)} />}
     </div>
   );
 }
-

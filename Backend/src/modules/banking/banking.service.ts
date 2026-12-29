@@ -1,3 +1,4 @@
+import { locationOf } from "../../lib/dimensions";
 import {
   assertFundsAvailable,
   buildCashCountLines,
@@ -14,7 +15,8 @@ import {
 } from "@exceledge/accounting-domain";
 import type { FinancialAccount, Prisma } from "@prisma/client";
 import { reverseRefund } from "../ar/ar.service";
-import { assertFunctionalDocument, controlAccounts, defaultsFor, explicitCurrency, money, nextNumber } from "../../lib/documents";
+import { advancedPrefs } from "../../lib/company-settings";
+import { assertFunctionalDocument, controlAccounts, defaultsFor, explicitCurrency, money, nextNumber, undepositedFundsAccount } from "../../lib/documents";
 import { inTransaction, prisma } from "../../lib/prisma";
 import { createPayment, reversePayment } from "../ap/ap.service";
 import { createReceipt, reverseReceipt } from "../ar/ar.service";
@@ -98,6 +100,7 @@ async function postBanking(
     sourceDocumentId: string;
     sourceDocumentNumber?: string;
     lines: JournalLineDraft[];
+    branchId?: string | null;
   },
   actor: Actor,
 ) {
@@ -110,6 +113,7 @@ async function postBanking(
       referenceNumber: input.referenceNumber,
       currencyCode: input.currencyCode,
       exchangeRate: input.exchangeRate,
+      branchId: input.branchId ?? undefined,
       sourceModule: "BANKING",
       sourceDocumentType: input.sourceDocumentType,
       sourceDocumentId: input.sourceDocumentId,
@@ -123,8 +127,10 @@ async function postBanking(
 
 async function assertReferenceFree(companyId: string, financialAccountId: string, input: { reference?: string | null; chequeNumber?: string | null }) {
   const checks: Prisma.BankTransactionWhereInput[] = [];
+  // Advanced settings can let a cheque number be used again, for example after a cheque book is replaced.
+  const chequeNumber = input.chequeNumber && (await advancedPrefs(companyId)).uniqueCheques ? input.chequeNumber : null;
   if (input.reference) checks.push({ reference: { equals: input.reference, mode: "insensitive" } });
-  if (input.chequeNumber) checks.push({ chequeNumber: { equals: input.chequeNumber, mode: "insensitive" } });
+  if (chequeNumber) checks.push({ chequeNumber: { equals: chequeNumber, mode: "insensitive" } });
   if (!checks.length) return;
   const clash = await prisma.bankTransaction.findFirst({ where: { companyId, financialAccountId, status: "POSTED", OR: checks } });
   if (clash) {
@@ -392,6 +398,8 @@ type MoneyInput = {
   description?: string;
   statementLineId?: string;
   skipFundsCheck?: boolean;
+  /** Location (branch) of the whole transaction */
+  branchId?: string | null;
 };
 
 const AR_METHODS: Record<string, "CASH" | "BANK" | "MOBILE_MONEY" | "CARD" | "CHEQUE"> = { CASH: "CASH", BANK_TRANSFER: "BANK", EFT: "BANK", MOBILE_MONEY: "MOBILE_MONEY", CARD: "CARD", CHEQUE: "CHEQUE" };
@@ -475,7 +483,7 @@ async function recordPartyMoney(companyId: string, direction: "IN" | "OUT", inpu
     link = { supplierId: supplier.id, apPaymentId: payment.id, journalId: payment.journalId, partyType: "SUPPLIER" };
   }
   const [sequence, prefix] = NUMBERING[kind];
-  const number = await nextNumber(companyId, sequence, prefix);
+  const number = await nextNumber(companyId, sequence, prefix, { date: date });
   const txn = await prisma.bankTransaction.create({
     data: {
       ...link,
@@ -504,6 +512,7 @@ async function recordMoney(companyId: string, direction: "IN" | "OUT", input: Mo
   if (!input.lines?.length) throw new Error("Add at least one account line, or choose a customer or supplier");
   if (input.allocations?.length) throw new Error("Invoices and bills can only be settled when a customer or supplier is chosen");
   await assertNoControlAccounts(companyId, input.lines);
+  const branchId = await locationOf(companyId, input.branchId);
   const account = await loadFinancialAccount(companyId, input.financialAccountId, { active: true });
   const kind: BankTransactionKind = input.kind ?? (direction === "IN" ? "RECEIPT" : "PAYMENT");
   const date = startOfDay(input.transactionDate);
@@ -523,7 +532,7 @@ async function recordMoney(companyId: string, direction: "IN" | "OUT", input: Mo
     if (!customer) throw new Error("Customer does not exist");
     relatedCustomerId = customer.id;
   }
-  const number = await nextNumber(companyId, sequence, prefix);
+  const number = await nextNumber(companyId, sequence, prefix, { date: date });
   const txn = await prisma.bankTransaction.create({
     data: {
       companyId,
@@ -539,14 +548,15 @@ async function recordMoney(companyId: string, direction: "IN" | "OUT", input: Mo
       partyName: input.partyName,
       relatedCustomerId,
       description,
-      lines: input.lines.map((l) => ({ accountId: l.accountId, amount: roundMoney(l.amount), description: l.description ?? null })),
+      branchId,
+      lines: input.lines.map((l) => ({ accountId: l.accountId, amount: roundMoney(l.amount), description: l.description ?? null, ...(l.costCentre ? { costCentre: l.costCentre } : {}), ...(l.project ? { project: l.project } : {}) })),
       statementLineId: input.statementLineId,
       createdByErpUserId: actor.erpUserId,
     },
   });
   const journal = await postBanking(
     companyId,
-    { journalDate: date, description, referenceNumber: input.reference || number, currencyCode: explicitCurrency(account.currency), sourceDocumentType: "BankTransaction", sourceDocumentId: txn.id, sourceDocumentNumber: number, lines },
+    { journalDate: date, description, referenceNumber: input.reference || number, currencyCode: explicitCurrency(account.currency), sourceDocumentType: "BankTransaction", sourceDocumentId: txn.id, sourceDocumentNumber: number, branchId, lines },
     actor,
   );
   await prisma.bankTransaction.update({ where: { id: txn.id }, data: { journalId: journal.id } });
@@ -561,6 +571,46 @@ export function receiveMoney(companyId: string, input: MoneyInput, actor: Actor 
 
 export function makePayment(companyId: string, input: MoneyInput, actor: Actor = {}) {
   return inTransaction(() => recordMoney(companyId, "OUT", { ...input, kind: input.kind ?? "PAYMENT" }, actor));
+}
+
+/* ── Banking received payments ──────────────────────────────────────── */
+
+/** Customer payments kept in undeposited funds that no deposit has taken in yet, oldest first. */
+export async function undepositedReceipts(companyId: string) {
+  const rows = await prisma.arReceipt.findMany({
+    where: { companyId, status: "POSTED", heldForDeposit: true, depositTransactionId: null },
+    include: { customer: { select: { name: true } } },
+    orderBy: [{ receiptDate: "asc" }, { receiptNumber: "asc" }],
+    take: 1000,
+  });
+  return rows.map((r) => ({ id: r.id, number: r.receiptNumber, date: r.receiptDate, customerName: r.customer.name, method: r.method, reference: r.reference, amount: money(r.amount) }));
+}
+
+/**
+ * A bank deposit made of received payments, other money, or both. The payments leave undeposited funds for the bank
+ * account as one amount, the way the bank shows it, and each can be in one deposit only.
+ */
+export function depositMoney(companyId: string, input: MoneyInput & { receiptIds?: string[] }, actor: Actor = {}) {
+  return inTransaction(async () => {
+    const { receiptIds, ...rest } = input;
+    if (!receiptIds?.length) return receiveMoney(companyId, rest, actor);
+    if (rest.customerId || rest.supplierId) throw new Error("Choose received payments or one customer, not both");
+    if (new Set(receiptIds).size !== receiptIds.length) throw new Error("The same payment is in this deposit twice");
+    const receipts = await prisma.arReceipt.findMany({ where: { id: { in: receiptIds }, companyId }, include: { customer: { select: { name: true } } }, orderBy: [{ receiptDate: "asc" }, { receiptNumber: "asc" }] });
+    if (receipts.length !== receiptIds.length) throw new Error("A payment on this deposit does not exist");
+    const date = startOfDay(rest.transactionDate);
+    const late = receipts.find((r) => startOfDay(r.receiptDate) > date);
+    if (late) throw new Error(`Payment ${late.receiptNumber} was received after the deposit date`);
+    const account = await loadFinancialAccount(companyId, rest.financialAccountId, { active: true });
+    const held = await undepositedFundsAccount(companyId);
+    if (account.glAccountId === held) throw new Error("Choose the bank account the money went into, not Undeposited funds");
+    await assertFunctionalDocument(companyId, account.currency);
+    const lines = [...receipts.map((r) => ({ accountId: held, amount: money(r.amount), description: `${r.receiptNumber} ${r.customer.name}`.slice(0, 300) })), ...(rest.lines ?? [])];
+    const saved = await receiveMoney(companyId, { ...rest, amount: undefined, lines, partyName: rest.partyName ?? (receipts.every((r) => r.customerId === receipts[0].customerId) ? receipts[0].customer.name : undefined) }, actor);
+    const claimed = await prisma.arReceipt.updateMany({ where: { id: { in: receiptIds }, companyId, status: "POSTED", heldForDeposit: true, depositTransactionId: null }, data: { depositTransactionId: saved.id } });
+    if (claimed.count !== receiptIds.length) throw new Error("A payment on this deposit was already banked or reversed; refresh the list");
+    return saved;
+  });
 }
 
 type TransferInput = { fromAccountId: string; toAccountId: string; transactionDate: string | Date; amount: number; fee?: number; reference?: string; chequeNumber?: string; description?: string };
@@ -583,7 +633,7 @@ async function transfer(companyId: string, input: TransferInput, actor: Actor) {
   const label = { DEPOSIT: "Deposit", WITHDRAWAL: "Withdrawal", REPLENISHMENT: "Petty cash replenishment", TRANSFER: "Transfer" }[transferType];
   const description = input.description?.trim() || `${label}: ${from.name} to ${to.name}`;
   const date = startOfDay(input.transactionDate);
-  const number = await nextNumber(companyId, ...NUMBERING.TRANSFER);
+  const number = await nextNumber(companyId, ...NUMBERING.TRANSFER, { date: date });
   const txn = await prisma.bankTransaction.create({
     data: {
       companyId,
@@ -623,7 +673,7 @@ async function cashCount(companyId: string, input: CashCountInput, actor: Actor)
   const date = startOfDay(input.countDate);
   const bookBalance = await glBalance(companyId, account.glAccountId, date);
   const { difference, lines } = buildCashCountLines({ cashAccountId: account.glAccountId, bookBalance, counted: roundMoney(input.counted), overShortAccountId: input.overShortAccountId });
-  const number = await nextNumber(companyId, ...NUMBERING.CASH_COUNT);
+  const number = await nextNumber(companyId, ...NUMBERING.CASH_COUNT, { date: date });
   const description = input.description?.trim() || (difference === 0 ? `Cash count ${account.name}: agrees` : `Cash count ${account.name}: ${difference > 0 ? "over" : "short"} ${Math.abs(difference)}`);
   const txn = await prisma.bankTransaction.create({
     data: {
@@ -695,6 +745,8 @@ async function reverseOnce(companyId: string, id: string, input: ReversalInput, 
     );
     reversalJournalId = journal.id;
   }
+  // Payments in a reversed deposit are back in undeposited funds, ready for the right one.
+  await prisma.arReceipt.updateMany({ where: { companyId, depositTransactionId: id }, data: { depositTransactionId: null } });
   await prisma.bankTransaction.update({
     where: { id },
     data: { status: "REVERSED", reversalJournalId, reversedAt: reversalDate, reversedByErpUserId: actor.erpUserId, reversalReason: input.reason },

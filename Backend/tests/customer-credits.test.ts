@@ -2,7 +2,10 @@ import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { prisma } from "../src/lib/prisma";
+import { pinToday } from "./clock";
 import { LEGACY_CONTROLS, resetCompany, signErpToken } from "./helpers";
+
+pinToday("2026-12-28");
 
 const app = createApp();
 const orgId = 94077;

@@ -16,8 +16,10 @@ import type { InventoryMovement, Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { defaultsFor, money } from "../../lib/documents";
 import { inTransaction, prisma } from "../../lib/prisma";
+import { isPracticeId } from "../../lib/practice";
 import { notify } from "../notifications/notification.service";
 import { writeAudit } from "../audit/audit.service";
+import { settleShortage } from "./own-stock.service";
 import { assertAccountsPostable, assertOpenPeriod, createAndPostJournal } from "../journals/journal.service";
 
 export const INVENTORY_EVENT_TYPES = new Set(["INVENTORY_MOVEMENT", "INVENTORY_OPENING", "INVENTORY_ADJUSTED", "INVENTORY_WRITTEN_OFF"]);
@@ -64,7 +66,7 @@ export async function inventoryConfig(companyId: string) {
   };
   const method = (settings?.valuationMethod ?? policy?.inventoryValuationMethod ?? "WEIGHTED_AVERAGE") as InventoryCostingMethod;
   const inventoryAccountIds = [...new Set([accounts.inventoryAssetId, defaults.inventoryAssetId].filter(Boolean) as string[])];
-  return { accounts, method, inventoryAccountIds, saleInventoryAccountId: defaults.inventoryAssetId ?? null };
+  return { accounts, method, ownsStock: settings?.stockOwner === "ACCOUNTING", negativeStock: settings?.negativeInventoryPolicy ?? "PREVENT", inventoryAccountIds, saleInventoryAccountId: defaults.inventoryAssetId ?? null };
 }
 
 /* ── Subledger primitives ──────────────────────────────────────────── */
@@ -119,10 +121,30 @@ type MovementInput = {
   batchNumber?: string;
   note?: string;
   integrationEventId?: string;
+  /** Set for documents of this app in a company whose stock this app keeps. */
+  own?: OwnMovement;
+};
+
+export type OwnMovement = {
+  documentType: string;
+  documentId: string;
+  line?: number;
+  costCentre?: string | null;
+  project?: string | null;
+  /** The movement this one takes back. */
+  undoesId?: string;
+  /** Exact value, instead of one worked out from cost layers or the average. */
+  value?: number;
+  /** Put back the very cost layers this movement drew from, rather than adding a new one. */
+  restoreDrawsOf?: string;
+  /** Goods coming back join the queue as of this date. */
+  layerDate?: Date;
+  /** Draw from the layers of these movements first. */
+  preferLayersOf?: string[];
 };
 
 /** Values one ERP stock movement and moves the item-location balance and FIFO layers with it. */
-async function recordMovement(tx: Prisma.TransactionClient, input: MovementInput) {
+export async function recordMovement(tx: Prisma.TransactionClient, input: MovementInput) {
   const created = await balanceFor(tx, input.companyId, input.itemId, input.locationId);
   // Movements of one item-location (ERP events, supplier returns) are valued one after the other.
   await tx.$queryRaw`SELECT id FROM "inventory_balances" WHERE id = ${created.id} FOR UPDATE`;
@@ -133,8 +155,14 @@ async function recordMovement(tx: Prisma.TransactionClient, input: MovementInput
   let unitCost: number;
   let value: number;
   let costSource: string;
+  let draws: Array<{ layerId: string; quantity: number }> = [];
+  const { own } = input;
 
-  if (inbound) {
+  if (inbound && own?.value !== undefined) {
+    value = own.value;
+    unitCost = value / input.quantity;
+    costSource = "DOCUMENT";
+  } else if (inbound) {
     let matchedUnitCost: number | undefined;
     if (input.kind === "TRANSFER_IN" && input.reference) {
       const out = await tx.inventoryMovement.findFirst({
@@ -150,6 +178,7 @@ async function recordMovement(tx: Prisma.TransactionClient, input: MovementInput
       where: { itemId: input.itemId, locationId: input.locationId, remaining: { gt: 0 } },
       orderBy: [{ receivedAt: "asc" }, { createdAt: "asc" }],
     });
+    if (own?.preferLayersOf?.length) layers.sort((a, b) => Number(own.preferLayersOf!.includes(b.movementId)) - Number(own.preferLayersOf!.includes(a.movementId)));
     const costing = costInventoryIssue({
       method: input.method,
       quantity: input.quantity,
@@ -158,6 +187,13 @@ async function recordMovement(tx: Prisma.TransactionClient, input: MovementInput
       suppliedUnitCost: input.suppliedUnitCost,
     });
     ({ unitCost, value, source: costSource } = costing);
+    if (own) {
+      // Taking out the last of an item takes out all of its value, so no rounding is left behind.
+      value = own.value ?? (input.quantity === position.quantity ? position.value : Math.round(value * 100) / 100);
+      if (own.value !== undefined) costSource = "DOCUMENT";
+      unitCost = value / input.quantity;
+      draws = costing.draws;
+    }
     for (const draw of costing.draws) {
       await tx.inventoryCostLayer.update({ where: { id: draw.layerId }, data: { remaining: { decrement: draw.quantity } } });
     }
@@ -190,17 +226,25 @@ async function recordMovement(tx: Prisma.TransactionClient, input: MovementInput
       batchNumber: input.batchNumber,
       note: input.note,
       integrationEventId: input.integrationEventId,
+      ...(own
+        ? { sourceDocumentType: own.documentType, sourceDocumentId: own.documentId, sourceLine: own.line, undoesId: own.undoesId, costCentre: own.costCentre, project: own.project }
+        : {}),
+      ...(draws.length ? { draws: { create: draws.map((d) => ({ layerId: d.layerId, quantity: d.quantity })) } } : {}),
     },
   });
 
-  if (inbound && unitCost > 0) {
+  if (own?.restoreDrawsOf) {
+    for (const draw of await tx.inventoryLayerDraw.findMany({ where: { movementId: own.restoreDrawsOf } })) {
+      await tx.inventoryCostLayer.update({ where: { id: draw.layerId }, data: { remaining: { increment: draw.quantity } } });
+    }
+  } else if (inbound && unitCost > 0) {
     await tx.inventoryCostLayer.create({
       data: {
         companyId: input.companyId,
         itemId: input.itemId,
         locationId: input.locationId,
         movementId: movement.id,
-        receivedAt: input.movementDate,
+        receivedAt: own?.layerDate ?? input.movementDate,
         quantity: input.quantity,
         remaining: input.quantity,
         unitCost,
@@ -283,7 +327,7 @@ async function recordOpening(
   return movement;
 }
 
-function movementLines(accounts: DefaultAccountMap, movement: Pick<InventoryMovement, "kind" | "value">) {
+export function movementLines(accounts: DefaultAccountMap, movement: Pick<InventoryMovement, "kind" | "value">) {
   const value = money(movement.value);
   return buildInventoryMovementLines(accounts, { kind: movement.kind, value: movement.kind === "OPENING" ? value : Math.abs(value) });
 }
@@ -401,7 +445,8 @@ function readEventLines(event: { id: string; eventType: string; externalBranchId
 export async function processInventoryEvent(eventId: string) {
   const event = await prisma.integrationEvent.findUniqueOrThrow({ where: { id: eventId } });
   const companyId = event.companyId;
-  const { accounts, method } = await inventoryConfig(companyId);
+  const { accounts, method, ownsStock } = await inventoryConfig(companyId);
+  if (ownsStock) throw new Error("This company keeps its stock in Accounting, so stock movements from the ERP are not used. Counting both would count stock twice.");
   const lines = readEventLines(event);
   const movementDate = event.occurredAt;
 
@@ -543,8 +588,9 @@ export async function recordSupplierReturn(
 
 /** Asks the ERP to publish its current stock and costs as an opening snapshot, using the signed-in user's token. */
 export async function requestOpeningSnapshot(companyId: string, bearerToken: string, actor: Actor) {
+  if ((await inventoryConfig(companyId)).ownsStock) throw new Error("This company keeps its stock in Accounting; enter opening stock on each item or with a stock adjustment");
   const company = await prisma.company.findUniqueOrThrow({ where: { id: companyId } });
-  if (!company.externalErpOrganizationId) throw new Error("This company is not linked to an Excel Edge organization");
+  if (!company.externalErpOrganizationId || isPracticeId(company.externalErpOrganizationId)) throw new Error("This company is not linked to an Excel Edge organization");
   const res = await fetch(`${env.erpApiUrl}/accounting-integration/${company.externalErpOrganizationId}/inventory-opening`, {
     method: "POST",
     headers: { Authorization: `Bearer ${bearerToken}`, "Content-Type": "application/json" },
@@ -956,6 +1002,8 @@ export type StockDocumentLine =
 
 /** The location a line defaults to: where the item is held, else the only location, else a main store. */
 export async function defaultLocationFor(companyId: string, itemId: string) {
+  // Stock kept in this app has one store; location on a document is for reports.
+  if ((await inventoryConfig(companyId)).ownsStock) return (await upsertLocation(prisma as unknown as Prisma.TransactionClient, companyId, "MAIN", "Main store")).id;
   const held = await prisma.inventoryBalance.findFirst({ where: { companyId, itemId, quantity: { gt: 0 } }, orderBy: { quantity: "desc" } });
   if (held) return held.locationId;
   const any = await prisma.inventoryLocation.findFirst({ where: { companyId }, orderBy: { createdAt: "asc" } });
@@ -1016,15 +1064,15 @@ export async function postStockDocument(
   actor: { erpUserId?: number; erpRole?: string },
 ) {
   return inTransaction(async () => {
-    const { accounts: mapped, method } = await inventoryConfig(companyId);
-    const settings = await prisma.inventoryAccountingSettings.findUnique({ where: { companyId } });
+    const { accounts: mapped, method, ownsStock, negativeStock } = await inventoryConfig(companyId);
     const contra = doc.contraAccountId;
     const accounts: DefaultAccountMap = contra
-      ? { ...mapped, inventoryGainId: contra, inventoryLossId: contra, inventoryAdjustmentId: contra, inventoryWriteOffId: contra }
+      ? { ...mapped, inventoryGainId: contra, inventoryLossId: contra, inventoryAdjustmentId: contra, inventoryWriteOffId: contra, suspenseAccountId: contra }
       : mapped;
     await assertOpenPeriod(companyId, doc.date);
     const tx = prisma as unknown as Prisma.TransactionClient;
     const movements: InventoryMovement[] = [];
+    let settled = 0;
     for (const line of lines) {
       if ("valueChange" in line) {
         movements.push(
@@ -1044,16 +1092,22 @@ export async function postStockDocument(
         method,
         reference: doc.number,
         referenceType: doc.type,
+        own: ownsStock ? { documentType: doc.type, documentId: doc.id } : undefined,
       });
       if (movement.costSource === "UNCOSTED") {
         const item = await prisma.inventoryItem.findUniqueOrThrow({ where: { id: line.itemId } });
         throw new Error(`${item.name} has no cost yet; give it a unit cost on this line`);
       }
-      if (qty(movement.quantityAfter) < -0.0001 && (settings?.negativeInventoryPolicy ?? "PREVENT") === "PREVENT") {
+      if (qty(movement.quantityAfter) < -0.0001 && negativeStock === "PREVENT") {
         const item = await prisma.inventoryItem.findUniqueOrThrow({ where: { id: line.itemId } });
         throw new Error(`Only ${qty(movement.quantityAfter) + line.quantity} of ${item.name} is in stock at that location`);
       }
       movements.push(movement);
+      const correction = ownsStock ? await settleShortage(movement, { type: doc.type, id: doc.id }) : null;
+      if (correction) {
+        movements.push(correction);
+        settled += money(correction.value);
+      }
     }
     const journalLines = netLines(movements.filter((m) => money(m.value) !== 0).flatMap((m) => movementLines(accounts, m)));
     if (!journalLines.length) return { movements, journal: null, value: 0 };
@@ -1075,6 +1129,7 @@ export async function postStockDocument(
       actor,
     );
     await prisma.inventoryMovement.updateMany({ where: { id: { in: movements.map((m) => m.id) } }, data: { journalId: journal.id } });
-    return { movements, journal, value: roundMoney(movements.reduce((sum, m) => sum + money(m.value), 0)) };
+    // What the document itself moved; putting right the cost of earlier sales is not part of it.
+    return { movements, journal, value: roundMoney(movements.reduce((sum, m) => sum + money(m.value), 0) - settled) };
   });
 }

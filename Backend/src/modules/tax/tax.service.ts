@@ -14,7 +14,7 @@ import {
 } from "@exceledge/accounting-domain";
 import type { Prisma, TaxCode } from "@prisma/client";
 import { defaultsFor, money, nextNumber } from "../../lib/documents";
-import { inTransaction, prisma } from "../../lib/prisma";
+import { inTransaction, lockForTransaction, prisma } from "../../lib/prisma";
 import { documentApprovalPlan, requestApproval } from "../approvals/approval.service";
 import { writeAudit } from "../audit/audit.service";
 import { createAndPostJournal } from "../journals/journal.service";
@@ -144,6 +144,17 @@ const RW_SEED: Array<{ code: string; name: string; taxType: TaxType; ratePercent
 ];
 
 export async function ensureTaxSettings(companyId: string, actor: Actor = {}) {
+  const [saved, codes] = await Promise.all([prisma.taxSettings.findUnique({ where: { companyId } }), prisma.taxCode.count({ where: { companyId } })]);
+  if (saved && codes) return saved;
+  // Two requests can both find none; the second waits here, then finds the first one's.
+  return inTransaction(async () => {
+    await lockForTransaction(`tax-settings:${companyId}`);
+    return createTaxDefaults(companyId, actor);
+  });
+}
+
+/** Creates only what is missing, so it is safe to run again. */
+async function createTaxDefaults(companyId: string, actor: Actor) {
   const company = await prisma.company.findUniqueOrThrow({
     where: { id: companyId },
     include: { profile: true, localization: true, taxSettings: true },
@@ -798,7 +809,7 @@ export async function recordTaxPayment(
   }
   if (!bankAccountId) throw new Error("Choose the bank or cash account the tax was paid from");
 
-  const number = await nextNumber(companyId, "TAX_PAYMENT", "TXP");
+  const number = await nextNumber(companyId, "TAX_PAYMENT", "TXP", { date: startOfDay(input.paymentDate) });
   const paymentDate = startOfDay(input.paymentDate);
   const payment = await prisma.taxPayment.create({
     data: {
@@ -957,7 +968,7 @@ async function recordAdjustmentOnce(companyId: string, input: TaxAdjustmentInput
   if (!contra.isActive) throw new Error(`${contra.code} ${contra.name} is inactive`);
 
   const plan = await documentApprovalPlan(companyId, "TaxAdjustment", amount);
-  const number = await nextNumber(companyId, "TAX_ADJUSTMENT", "TXA");
+  const number = await nextNumber(companyId, "TAX_ADJUSTMENT", "TXA", { date: startOfDay(input.adjustmentDate) });
   const adjustmentDate = startOfDay(input.adjustmentDate);
   const row = await prisma.taxAdjustment.create({
     data: {

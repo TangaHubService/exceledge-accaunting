@@ -146,10 +146,14 @@ const CONTENT_TYPES: Record<ExportFormat, string> = {
   pdf: "application/pdf",
 };
 
+export async function renderReport(doc: ReportDocument, format: ExportFormat) {
+  const content = format === "csv" ? renderCsv(doc) : format === "xlsx" ? await renderXlsx(doc) : await renderReportPdf(doc);
+  return { content, filename: `${doc.filename.replace(/[^A-Za-z0-9._-]+/g, "-")}.${format}`, contentType: CONTENT_TYPES[format] };
+}
+
 export async function sendReport(res: Response, doc: ReportDocument, format: ExportFormat) {
-  const body = format === "csv" ? renderCsv(doc) : format === "xlsx" ? await renderXlsx(doc) : renderReportPdf(doc);
-  const filename = `${doc.filename.replace(/[^A-Za-z0-9._-]+/g, "-")}.${format}`;
-  res.setHeader("Content-Type", CONTENT_TYPES[format]);
+  const { content: body, filename, contentType } = await renderReport(doc, format);
+  res.setHeader("Content-Type", contentType);
   res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
   res.setHeader("Cache-Control", "private, no-store");
   res.send(body);

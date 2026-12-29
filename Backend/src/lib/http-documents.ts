@@ -1,3 +1,4 @@
+import { lineTags } from "./dimensions";
 import type { Response } from "express";
 import { z } from "zod";
 
@@ -18,6 +19,7 @@ export const documentLines = z
       accountId: z.string().nullable().optional(),
       taxInclusive: z.boolean().optional(),
       itemId: z.string().max(40).nullable().optional(),
+      ...lineTags,
     }),
   )
   .min(1)

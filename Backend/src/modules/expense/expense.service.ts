@@ -1,3 +1,4 @@
+import { locationOf } from "../../lib/dimensions";
 import {
   EXPENSE_CATEGORY_SEED,
   assertExpenseAllocations,
@@ -15,7 +16,7 @@ import {
 } from "@exceledge/accounting-domain";
 import { controlAccounts, defaultsFor, money, nextNumber } from "../../lib/documents";
 import type { Prisma } from "@prisma/client";
-import { inTransaction, prisma } from "../../lib/prisma";
+import { inTransaction, lockForTransaction, prisma } from "../../lib/prisma";
 import { assertExpenseBillReversible, recordExpenseOnAccount, voidExpenseBill } from "../ap/ap.service";
 import { decideApproval, planFor, requestApproval, resubmitApproval } from "../approvals/approval.service";
 import { writeAudit } from "../audit/audit.service";
@@ -71,6 +72,7 @@ async function postExpenseJournal(
     lines: JournalLineDraft[];
     /** Tags every line with the supplier, so the ledger can be read per supplier like AP postings. */
     supplierRef?: string | null;
+    branchId?: string | null;
   },
   actor: Actor,
 ) {
@@ -82,6 +84,7 @@ async function postExpenseJournal(
       journalType: "AUTOMATIC",
       description: input.description,
       referenceNumber: input.referenceNumber,
+      branchId: input.branchId ?? undefined,
       sourceModule: "EXPENSE",
       sourceDocumentType: input.sourceDocumentType,
       sourceDocumentId: input.sourceDocumentId,
@@ -116,9 +119,15 @@ async function ensureExpenseGlAccount(companyId: string, code: string, name: str
 }
 
 export async function ensureExpenseCategories(companyId: string, actor: Actor = {}) {
-  const count = await prisma.expenseCategory.count({ where: { companyId } });
-  if (count > 0) return;
+  if (await prisma.expenseCategory.count({ where: { companyId } })) return;
+  // Two requests can both find none; the second waits here, then finds the first one's.
+  await inTransaction(async () => {
+    await lockForTransaction(`expense-categories:${companyId}`);
+    if (!(await prisma.expenseCategory.count({ where: { companyId } }))) await createExpenseCategories(companyId, actor);
+  });
+}
 
+async function createExpenseCategories(companyId: string, actor: Actor) {
   for (const seed of EXPENSE_CATEGORY_SEED) {
     let glAccountId: string | null = null;
     if (seed.glAccountCode) {
@@ -309,6 +318,7 @@ async function serializeExpense(companyId: string, id: string) {
     department: e.department,
     costCentre: e.costCentre,
     project: e.project,
+    branchId: e.branchId,
     receiptReference: e.receiptReference,
     rejectionReason: e.rejectionReason,
     submittedAt: e.submittedAt,
@@ -411,6 +421,8 @@ export async function createExpense(
     costCentre?: string;
     project?: string;
     receiptReference?: string;
+    /** Location (branch) of the whole expense */
+    branchId?: string | null;
     allocations?: AllocationInput[];
     submit?: boolean;
     post?: boolean;
@@ -430,7 +442,8 @@ export async function createExpense(
   const paymentMode = input.paymentMode ?? "IMMEDIATE";
   const { net, tax, gross } = assertExpenseAmounts({ net: input.net, tax: input.tax });
   const credit = await resolveCreditAccount(companyId, paymentMode, input);
-  const number = await nextNumber(companyId, "EXPENSE", "EXP");
+  const branchId = await locationOf(companyId, input.branchId);
+  const number = await nextNumber(companyId, "EXPENSE", "EXP", { date: startOfDay(input.expenseDate) });
   const allocations = input.allocations?.length ? assertExpenseAllocations(input.allocations, gross) : [];
   await assertDimensions(companyId, {
     costCentres: [input.costCentre, ...(input.allocations ?? []).map((a) => a.costCentre)],
@@ -463,6 +476,7 @@ export async function createExpense(
       department: input.department,
       costCentre: input.costCentre,
       project: input.project,
+      branchId,
       receiptReference: input.receiptReference,
       createdByErpUserId: actor.erpUserId,
       allocations: allocations.length
@@ -608,6 +622,7 @@ async function postExpenseOnce(companyId: string, id: string, actor: Actor) {
       sourceDocumentNumber: expense.number,
       lines,
       supplierRef: expense.supplierId,
+      branchId: expense.branchId,
     },
     actor,
   );
@@ -643,6 +658,7 @@ async function reverseExpenseOnce(companyId: string, id: string, input: { reason
       credit: money(l.credit),
       costCentre: l.costCentre ?? undefined,
       project: l.project ?? undefined,
+      branchId: l.branchId ?? undefined,
     })),
   );
   const reversalDate = input.reversalDate ? startOfDay(input.reversalDate) : startOfDay(new Date());
@@ -660,6 +676,7 @@ async function reverseExpenseOnce(companyId: string, id: string, input: { reason
       sourceDocumentNumber: expense.number,
       lines,
       supplierRef: expense.supplierId,
+      branchId: expense.branchId,
     },
     actor,
   );

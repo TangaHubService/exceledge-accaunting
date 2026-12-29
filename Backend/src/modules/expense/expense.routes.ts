@@ -1,14 +1,17 @@
+import { documentLocation } from "../../lib/dimensions";
 import { EXPENSE_PAYMENT_MODES, RECURRING_FREQUENCIES } from "@exceledge/accounting-domain";
 import { type Response, Router } from "express";
 import { z } from "zod";
-import { AuthedRequest, authenticateErpJwt, can, getRequestMeta, requireCapability, resolveCompany } from "../../middleware/auth";
+import { AuthedRequest, authenticate, can, getRequestMeta, requireCapability, resolveCompany } from "../../middleware/auth";
 import * as inbox from "./receipt-inbox.service";
+import { readReceipt } from "./receipt-reading.service";
 import * as expense from "./expense.service";
+import { handle as plainHandle } from "../../lib/http";
 import { inTransaction } from "../../lib/prisma";
 
 export const expenseRouter = Router();
 
-expenseRouter.use(authenticateErpJwt, requireCapability("expense:view"), resolveCompany);
+expenseRouter.use(authenticate, requireCapability("expense:view"), resolveCompany);
 
 function actor(req: AuthedRequest) {
   return { erpUserId: req.erpUser!.userId, erpRole: req.organizationRole ?? req.erpUser?.role, capabilities: req.capabilities ? [...req.capabilities] : undefined, meta: getRequestMeta(req) };
@@ -32,6 +35,8 @@ const handle = (fn: Handler, status = 200) => async (req: AuthedRequest, res: Re
 expenseRouter.get("/inbox", handle((req) => inbox.listInbox(req.companyId!, z.enum(["NEW", "USED", "DISMISSED"]).catch("NEW").parse(req.query.status))));
 expenseRouter.post("/inbox", requireCapability("expense:manage"), handle((req) => inbox.addInboxItem(req.companyId!, z.object({ note: z.string().max(500).optional() }).parse(req.body ?? {}).note, actor(req)), 201));
 expenseRouter.post("/inbox/:id/expense", requireCapability("expense:manage"), handle((req) => inbox.inboxToExpense(req.companyId!, req.params.id, inbox.inboxExpenseBody.parse(req.body), actor(req)), 201));
+// Not the handler below: reading takes seconds, too long to hold a database transaction open.
+expenseRouter.post("/inbox/:id/read", requireCapability("expense:manage"), plainHandle((req) => readReceipt(req.companyId!, req.params.id, actor(req))));
 expenseRouter.post("/inbox/:id/dismiss", requireCapability("expense:manage"), handle((req) => inbox.dismissInboxItem(req.companyId!, req.params.id, actor(req))));
 
 const str = (q: unknown) => (typeof q === "string" && q.trim() ? q.trim() : undefined);
@@ -146,11 +151,13 @@ expenseRouter.post(
         costCentre: text(80),
         project: text(80),
         receiptReference: text(200),
+        ...documentLocation,
         allocations: z.array(allocation).max(20).optional(),
         submit: z.boolean().optional(),
         post: z.boolean().optional(),
       })
       .parse(req.body);
+    if (req.apiKey && (body.submit || body.post)) throw new Error("An API key saves expenses as drafts; a person submits and posts them");
     return expense.createExpense(req.companyId!, body, actor(req));
   }, 201),
 );

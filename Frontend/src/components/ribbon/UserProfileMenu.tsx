@@ -1,8 +1,10 @@
-import { LogOut } from "lucide-react";
+import { LogOut, Smartphone } from "lucide-react";
 import { type CSSProperties, type RefObject, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { erpLinks } from "../../lib/config";
+import { useInstall } from "../../lib/install";
 import { humanize } from "../../lib/format";
+import { type Language, LANGUAGES, language, setLanguage, useT } from "../../lib/i18n";
 import { useSession } from "../../lib/session";
 
 const SW = 1.5;
@@ -30,6 +32,8 @@ function initials(email: string | undefined) {
 
 export function UserProfileMenu({ open, onClose, anchorRef }: Props) {
   const { email, role, signOut } = useSession();
+  const t = useT();
+  const { way, install } = useInstall();
   const panelRef = useRef<HTMLDivElement>(null);
   const name = useMemo(() => displayName(email), [email]);
   const badge = role ? humanize(role) : "Administrator";
@@ -40,8 +44,8 @@ export function UserProfileMenu({ open, onClose, anchorRef }: Props) {
       if (e.key === "Escape") onClose();
     }
     function onClick(e: MouseEvent) {
-      const t = e.target as Node;
-      if (panelRef.current?.contains(t) || anchorRef.current?.contains(t)) return;
+      const el = e.target as Node;
+      if (panelRef.current?.contains(el) || anchorRef.current?.contains(el)) return;
       onClose();
     }
     document.addEventListener("keydown", onKey);
@@ -88,8 +92,30 @@ export function UserProfileMenu({ open, onClose, anchorRef }: Props) {
           window.location.assign(erpLinks.home);
         }}
       >
-        Manage your Excel Edge account
+        {t("Manage your account in the ERP")}
       </a>
+      <label className="lang-pick">
+        <span>{t("Language")}</span>
+        <select className="input" value={language()} onChange={(e) => setLanguage(e.target.value as Language)}>
+          {Object.entries(LANGUAGES).map(([code, name]) => (
+            <option key={code} value={code}>
+              {name}
+            </option>
+          ))}
+        </select>
+        {language() !== "en" && <small>{t("Pages, reports and menus are being translated in steps. Anything not translated yet stays in English.")}</small>}
+      </label>
+      {way && (
+        <div className="install-app">
+          {way === "ask" ? (
+            <button type="button" className="btn" onClick={() => { onClose(); void install(); }}>
+              <Smartphone size={16} aria-hidden="true" /> {t("Install the app")}
+            </button>
+          ) : (
+            <small>{t("To install the app, tap Share in your browser, then Add to Home Screen.")}</small>
+          )}
+        </div>
+      )}
       <div className="ee-profile-divider" />
       <button
         type="button"
@@ -100,7 +126,7 @@ export function UserProfileMenu({ open, onClose, anchorRef }: Props) {
         }}
       >
         <LogOut size={16} strokeWidth={SW} />
-        Sign out
+        {t("Sign out")}
       </button>
     </div>,
     document.body,

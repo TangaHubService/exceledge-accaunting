@@ -71,7 +71,7 @@ export async function getAccountLedger(
   const scope = Prisma.sql`g."companyId" = ${companyId} AND g."accountId" = ${accountId}
     ${dims.costCentre ? Prisma.sql`AND g."costCentre" = ${dims.costCentre}` : Prisma.empty}
     ${dims.project ? Prisma.sql`AND g."project" = ${dims.project}` : Prisma.empty}
-    ${dims.branchId ? Prisma.sql`AND g."branchId" = ${dims.branchId}` : Prisma.empty}`;
+    ${dims.branchId ? Prisma.sql`AND g."branchId" IN (${Prisma.join(dims.branchKeys ?? [dims.branchId])})` : Prisma.empty}`;
   // Dates are stored as UTC timestamps without zone; bind them as such so the session time zone cannot shift them.
   const at = (d: Date) => Prisma.sql`${d.toISOString()}::timestamp`;
   const range = Prisma.sql`${opts.from ? Prisma.sql`AND g."transactionDate" >= ${at(opts.from)}` : Prisma.empty}

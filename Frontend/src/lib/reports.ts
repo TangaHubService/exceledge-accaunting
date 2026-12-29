@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { isoDay } from "./format";
 import { useSession } from "./session";
-import { newId, saveLocal, useLocalCollection } from "./txn";
+import { saveLocal, useLocalCollection } from "./txn";
 
-/* ── Report catalogue (mockups 173–178) ─────────────────── */
+/* ── Report catalogue ─────────────────── */
 
 export const slugify = (name: string) =>
   name
@@ -25,21 +25,21 @@ const PL_MORE = [R("Profit and Loss as % of total income"), R("Profit and Loss y
 export const REPORT_SECTIONS: ReportSection[] = [
   {
     title: "Custom report builder",
-    hint: "Check out a new way to build and view reports. Customise these popular reports or start from scratch with",
-    left: [R("Revenue Recognition Report (Beta)", "/accounting/revenue-recognition"), R("Inventory Status"), R("Bill Approval Status", "/approvals")],
+    hint: "Change the dates of these reports and save your own copy, or start with",
+    left: [R("Revenue Recognition Report", "/accounting/revenue-recognition"), R("Inventory Status"), R("Bill Approval Status", "/approvals")],
     right: [R("Product/Item Profitability by Customer"), R("Invoice Approval Status", "/approvals")],
   },
   {
     title: "Business overview",
     left: [R("Audit Log", "/audit"), R("Balance Sheet", POSITION), ...BS, R("Business Snapshot", "/reports/performance"), R("Statement of Changes in equity", "/reports/statements?tab=equity"), R("Profit and Loss", INCOME)],
-    right: [R("Profit and Loss by Customer"), R("Profit and Loss Cash Basis"), R("Profit and Loss by Month"), R("Profit and Loss By Tag Group", "/dimensions"), R("Profit and Loss Comparison", INCOME), R("Profit and Loss Detail", INCOME), ...PL_MORE],
+    right: [R("Profit and Loss by Customer"), R("Profit and Loss Cash Basis"), R("Profit and Loss by Month"), R("Profit and Loss by Class"), R("Profit and Loss by Location"), R("Profit and Loss by Project"), R("Profit and Loss Comparison", INCOME), R("Profit and Loss Detail", INCOME), ...PL_MORE],
   },
   {
     title: "Who owes you",
     left: [R("Accounts receivable ageing summary", "/reports/ageing"), R("Accounts receivable ageing detail", "/reports/ageing"), R("Collections Report"), R("Customer Balance Summary"), R("Customer Balance Detail"), R("Invoice List")],
     right: [R("Invoices and Received Payments"), R("Open Invoices"), R("Statement List"), R("Terms List"), R("Unbilled charges"), R("Unbilled time")],
   },
-  { title: "Projects", left: [R("Project Profitability Summary")], right: [] },
+  { title: "Projects", left: [R("Project Profitability Summary")], right: [R("Customer profitability")] },
   {
     title: "Inventory",
     left: [R("Inventory Valuation Detail", "/reports/inventory-valuation"), R("Inventory Valuation Summary", "/reports/inventory-valuation"), R("Open Purchase Order Detail")],
@@ -62,8 +62,7 @@ export const REPORT_SECTIONS: ReportSection[] = [
     left: [R("Account List"), R("Balance Sheet", POSITION), ...BS, R("Invalid Journal Transactions", "/exceptions"), R("General Ledger", "/ledger"), R("General Ledger List", "/ledger"), R("Journal", "/journals"), R("Recurring Template List", "/accounting/recurring-transactions"), R("Profit and Loss", INCOME), R("Profit and Loss by Customer")],
     right: [R("Profit and Loss by Month"), R("Profit and Loss Comparison", INCOME), ...PL_MORE, R("Recent Transactions", "/banking/transactions"), R("Reconciliation Reports", "/banking/reconciliation"), R("Trial Balance", "/reports/trial-balance"), R("Adjusted Trial Balance", "/reports/trial-balance"), R("Transaction Detail by Account", "/ledger"), R("Transaction List by Date", "/ledger"), R("Transaction List with Splits", "/ledger")],
   },
-  { title: "Payroll", learnMore: "Learn more about Payroll", left: [R("Employee Contact List", "/employees"), R("Recent/Edited Time Activities"), R("Time Activities by Employee Detail")], right: [] },
-  { title: "Time", badge: "NEW", left: [R("Timesheet Detail by Employee", "/time/weekly"), R("Time Summary by Pay Type")], right: [] },
+  { title: "Time", left: [R("Time list", "/time"), R("Time Activities by Employee Detail"), R("Time Summary by Pay Type")], right: [R("Unbilled time"), R("Billed time"), R("Time by customer")] },
 ];
 
 export function reportHref(entry: ReportEntry) {
@@ -141,10 +140,6 @@ export type SavedForecast = {
   overrides: Record<string, Record<string, number>>;
   updatedAt: string;
 };
-
-export function feedback(text: string) {
-  saveLocal("report-feedback", { id: newId(), text, at: new Date().toISOString() });
-}
 
 /* ── Periods ────────────────────────────────────────────── */
 
