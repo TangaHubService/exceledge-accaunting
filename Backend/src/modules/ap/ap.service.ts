@@ -26,7 +26,7 @@ import {
 } from "@exceledge/accounting-domain";
 import { businessNow } from "../../lib/business-day";
 import { locationOf } from "../../lib/dimensions";
-import { Prisma, type SupplierType } from "@prisma/client";
+import { type ApBill, Prisma, type SupplierType } from "@prisma/client";
 import { assertPlausibleTax, defaultsFor, functionalCurrencyOf, fxAccounts, money, nextNumber, openingContraAccount, priceDocumentLines, realizedFxLines, resolveDocumentMoney, settlementDefaults } from "../../lib/documents";
 import { inTransaction, prisma } from "../../lib/prisma";
 import { advancedPrefs, expensePrefs } from "../../lib/company-settings";
@@ -144,6 +144,8 @@ export function billOutstanding(bill: {
   if (bill.status !== "POSTED") return 0;
   return roundMoney(money(bill.gross) - money(bill.amountPaid) - money(bill.amountCredited));
 }
+/** `billOutstanding(bill) > 0` for posted rows of `ap_bills b`; keep the two the same. */
+const BILL_IS_OPEN = Prisma.sql`b.gross - b."amountPaid" - b."amountCredited" > 0`;
 
 /* ── Suppliers ─────────────────────────────────────────────────────── */
 
@@ -661,37 +663,39 @@ async function postBillJournal(companyId: string, billId: string, actor: Actor) 
   await useCreditsOnBill(companyId, bill.id, actor);
 }
 
+/** Bills by due date. The open filter runs in the database and nothing is cut off, so callers may add the rows up. */
 export async function listBills(companyId: string, filter: { status?: "OPEN" | "ALL"; supplierId?: string; tag?: string } = {}) {
-  const bills = await prisma.apBill.findMany({
-    where: { companyId, status: "POSTED", ...(filter.supplierId ? { supplierId: filter.supplierId } : {}), ...(filter.tag?.trim() ? { tags: { has: filter.tag.trim() } } : {}) },
-    include: { supplier: { select: { id: true, code: true, name: true } } },
-    orderBy: [{ dueDate: "asc" }, { billNumber: "asc" }],
-    take: 1000,
-  });
-  return bills
-    .map((bill) => ({
-      id: bill.id,
-      billNumber: bill.billNumber,
-      supplierInvoiceNumber: bill.supplierInvoiceNumber,
-      supplierId: bill.supplierId,
-      supplierCode: bill.supplier.code,
-      supplierName: bill.supplier.name,
-      billDate: bill.billDate,
-      dueDate: bill.dueDate,
-      poReference: bill.poReference,
-      grnReference: bill.grnReference,
-      currency: bill.currency,
-      net: money(bill.net),
-      tax: money(bill.tax),
-      gross: money(bill.gross),
-      paid: money(bill.amountPaid),
-      credited: money(bill.amountCredited),
-      outstanding: billOutstanding(bill),
-      description: bill.description,
-      sourceModule: bill.sourceModule,
-      tags: bill.tags,
-    }))
-    .filter((row) => (filter.status === "ALL" ? true : row.outstanding > 0));
+  const tag = filter.tag?.trim();
+  const bills = await prisma.$queryRaw<Array<ApBill & { supplierCode: string; supplierName: string }>>`
+    SELECT b.*, s.code AS "supplierCode", s.name AS "supplierName"
+    FROM ap_bills b JOIN suppliers s ON s.id = b."supplierId"
+    WHERE b."companyId" = ${companyId} AND b.status = 'POSTED'
+      ${filter.status === "ALL" ? Prisma.empty : Prisma.sql`AND ${BILL_IS_OPEN}`}
+      ${filter.supplierId ? Prisma.sql`AND b."supplierId" = ${filter.supplierId}` : Prisma.empty}
+      ${tag ? Prisma.sql`AND ${tag} = ANY(b.tags)` : Prisma.empty}
+    ORDER BY b."dueDate", b."billNumber"`;
+  return bills.map((bill) => ({
+    id: bill.id,
+    billNumber: bill.billNumber,
+    supplierInvoiceNumber: bill.supplierInvoiceNumber,
+    supplierId: bill.supplierId,
+    supplierCode: bill.supplierCode,
+    supplierName: bill.supplierName,
+    billDate: bill.billDate,
+    dueDate: bill.dueDate,
+    poReference: bill.poReference,
+    grnReference: bill.grnReference,
+    currency: bill.currency,
+    net: money(bill.net),
+    tax: money(bill.tax),
+    gross: money(bill.gross),
+    paid: money(bill.amountPaid),
+    credited: money(bill.amountCredited),
+    outstanding: billOutstanding(bill),
+    description: bill.description,
+    sourceModule: bill.sourceModule,
+    tags: bill.tags,
+  }));
 }
 
 /** Customer and billable flag per bill line, refused unless Expenses settings track costs by customer. */

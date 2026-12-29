@@ -1,4 +1,5 @@
 import { documentLocation } from "../../lib/dimensions";
+import { documentTotals } from "../../lib/document-totals";
 import { AP_PAYMENT_METHODS } from "@exceledge/accounting-domain";
 import { type Response, Router } from "express";
 import { z } from "zod";
@@ -397,6 +398,11 @@ apRouter.get("/suppliers/:id/statement", async (req: AuthedRequest, res) => {
 apRouter.get("/bills", async (req: AuthedRequest, res) => {
   const status = req.query.status === "ALL" ? "ALL" : "OPEN";
   res.json({ success: true, data: await ap.listBills(req.companyId!, { status, supplierId: str(req.query.supplierId), tag: str(req.query.tag) }) });
+});
+
+/** Before `/bills/:id`, which would otherwise read "totals" as a bill. */
+apRouter.get("/bills/totals", async (req: AuthedRequest, res) => {
+  res.json({ success: true, data: await documentTotals(req.companyId!, "bills") });
 });
 
 apRouter.post("/bills", requireCapability("ap:manage"), async (req: AuthedRequest, res) => {
