@@ -10,7 +10,7 @@ With `BACKUP_DIR` set, the API also does this once a day. Results are on the Bac
 
 1. Stop the API.
 2. `createdb exceledge_restored`
-3. `pg_restore --no-owner --no-privileges --exit-on-error --dbname exceledge_restored <file>`
+3. `pg_restore --no-owner --no-privileges --dbname exceledge_restored <file>`. With tools newer than the server, one error about `transaction_timeout` is expected and harmless; any other error means stop.
 4. Point `DATABASE_URL` at it and start the API. Migrations run on start. Keep the old database until the books are checked.
 
 Uploaded files (`DOCUMENT_STORAGE_DIR` or S3) and `FIELD_ENCRYPTION_KEY` are not in the dump. Back them up separately; without the key, encrypted pay details can't be read.

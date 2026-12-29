@@ -24,6 +24,7 @@ import {
   type ApPaymentMethod,
   type JournalLineDraft,
 } from "@exceledge/accounting-domain";
+import { businessNow } from "../../lib/business-day";
 import { locationOf } from "../../lib/dimensions";
 import { Prisma, type SupplierType } from "@prisma/client";
 import { assertPlausibleTax, defaultsFor, functionalCurrencyOf, fxAccounts, money, nextNumber, openingContraAccount, priceDocumentLines, realizedFxLines, resolveDocumentMoney, settlementDefaults } from "../../lib/documents";
@@ -244,7 +245,7 @@ export async function createSupplier(companyId: string, input: SupplierInput, ac
   if (opening < 0) throw new Error("Opening balance can't be negative; record a supplier credit for money the supplier owes you");
   const openingDate = openingBalanceDate ? new Date(`${openingBalanceDate}T00:00:00.000Z`) : new Date();
   if (Number.isNaN(openingDate.getTime())) throw new Error("Opening balance date must be yyyy-mm-dd");
-  if (openingDate > new Date()) throw new Error("Opening balance date can't be in the future");
+  if (openingDate > businessNow()) throw new Error("Opening balance date can't be in the future");
   if (input.creditLimit !== undefined && input.creditLimit < 0) throw new Error("Credit limit can't be negative");
 
   const supplier = await prisma.supplier.create({

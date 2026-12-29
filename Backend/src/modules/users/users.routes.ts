@@ -1,6 +1,7 @@
 import { Router, type Response } from "express";
 import { z } from "zod";
 import { AuthedRequest, authenticateErpJwt, getRequestMeta, requireCapability, resolveCompany } from "../../middleware/auth";
+import { stopSchedulesOf } from "../books/report-schedules.service";
 import { ADMIN_ONLY_CAPABILITIES, GRANTABLE_CAPABILITIES, isAdminRole } from "./access.service";
 import * as roles from "./roles.service";
 import * as users from "./users.service";
@@ -83,6 +84,7 @@ usersRouter.post("/roles", manage, async (req: AuthedRequest, res) => {
 usersRouter.put("/roles/:roleId", manage, async (req: AuthedRequest, res) => {
   try {
     const { before, after } = await roles.updateRole(req.companyId!, req.params.roleId, roleBody.parse(req.body), actor(req));
+    for (const id of await roles.roleHolders(req.companyId!, after.id)) await stopSchedulesOf(req.companyId!, id, (c) => after.capabilities.includes(c), actor(req));
     const synced = before.erpRole !== after.erpRole ? await users.syncRoleHolders(req.companyId!, bearer(req), after.id, after.erpRole) : { updated: 0 };
     res.json({ success: true, data: { ...after, holdersUpdated: synced.updated } });
   } catch (e) {
