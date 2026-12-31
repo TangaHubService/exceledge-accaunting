@@ -4,7 +4,8 @@ import { useFeedback } from "./feedback";
 
 /** Parse "1,250,000" → 1250000; empty → NaN. */
 export function parseAmount(text: string): number {
-  const cleaned = text.replace(/[,\s]/g, "");
+  // amount() prints negatives with a typographic minus, which Number() does not read.
+  const cleaned = text.replace(/[,\s]/g, "").replace(/\u2212/g, "-");
   return cleaned === "" ? Number.NaN : Number(cleaned);
 }
 
@@ -27,7 +28,8 @@ export function MoneyInput({
       className={`input num ${invalid ? "invalid" : ""}`}
       inputMode="decimal"
       value={value}
-      onChange={(e) => onChange(e.target.value.replace(/[^\d.,]/g, ""))}
+      // A minus stays visible so the form can refuse it, rather than saving the number as positive.
+      onChange={(e) => onChange(e.target.value.replace(/[^\d.,\-\u2212]/g, ""))}
       onBlur={() => {
         const n = parseAmount(value);
         if (Number.isFinite(n)) onChange(amount(n, n % 1 ? 2 : 0));

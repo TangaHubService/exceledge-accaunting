@@ -18,10 +18,18 @@ export function toNumber(value: number | string | null | undefined): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+let wholeFrancs = true;
+/** RWF has no minor unit in practice. Set from the company's currency. */
+export function setCompanyCurrency(currency: string) {
+  wholeFrancs = currency === "RWF";
+}
+
 /** Amount without currency, for table cells where the currency is in the header. */
 export function amount(value: number | string | null | undefined, decimals = 0): string {
   const n = toNumber(value);
-  const text = moneyFormatter(decimals).format(Math.abs(n));
+  // Franc companies don't write ".00"; a real fraction is still shown.
+  const places = decimals === 2 && wholeFrancs && Number.isInteger(Math.round(n * 100) / 100) ? 0 : decimals;
+  const text = moneyFormatter(places).format(Math.abs(n));
   return n < 0 ? `−${text}` : text;
 }
 
@@ -51,7 +59,8 @@ const isoIn = (zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zon
 const localIso = isoIn(TIME_ZONE);
 const utcIso = isoIn("UTC");
 function styled(d: Date, words: Intl.DateTimeFormat, iso: Intl.DateTimeFormat) {
-  if (dateStyle === "29 Dec 2026") return words.format(d);
+  // en-GB writes September as "Sept"; every month is shown with three letters.
+  if (dateStyle === "29 Dec 2026") return words.formatToParts(d).map((p) => (p.type === "month" ? p.value.slice(0, 3) : p.value)).join("");
   const [y, m, day] = iso.format(d).split("-");
   return dateStyle === "29/12/2026" ? `${day}/${m}/${y}` : dateStyle === "12/29/2026" ? `${m}/${day}/${y}` : `${y}-${m}-${day}`;
 }

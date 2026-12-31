@@ -42,7 +42,7 @@ import {
   ValidationSummary,
 } from "../../components/txn/TxnKit";
 import { useCompany, usePartyCurrency } from "../../lib/company";
-import { isoDay } from "../../lib/format";
+import { isoDay, toNumber } from "../../lib/format";
 import { navigate, useLocation } from "../../lib/router";
 import { useResource, useSession } from "../../lib/session";
 import {
@@ -138,7 +138,7 @@ type Form = {
 
 export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
   const { api, can, download } = useSession();
-  const { toast } = useFeedback();
+  const { toast, confirm } = useFeedback();
   const { name: companyName, ownsStock } = useCompany();
   const { query } = useLocation();
   const { customers, reload: reloadCustomers } = useCustomers();
@@ -196,7 +196,6 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
   const [tour, setTour] = useState<number | null>(null);
   const [recurring, setRecurring] = useState(false);
   const [review, setReview] = useState<null | "send">(null);
-  const [showEditTotals, setShowEditTotals] = useState(false);
   const [custom, setCustom] = useState<Custom>(() => loadPref(`ee.custom.${kind}`, DEFAULT_CUSTOM));
   useEffect(() => {
     savePref(`ee.custom.${kind}`, custom);
@@ -208,6 +207,8 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
   const emailStatus = useResource<{ configured: boolean }>(isInvoice && can("ar:manage") ? "/api/v1/ar/email/status" : null);
   const serverMail = isInvoice && emailStatus.data?.configured === true;
   const dims = useTags();
+  // The same colour as the printed document, so the form and its preview match.
+  const formStyle = usePreferences("form-style", { color: "", heading: "" }).values;
   const lineTax = useLineTaxCodes("sales", form.docDate);
   // A tax-exempt customer is billed without tax, whatever codes the lines carry (the server does the same).
   const taxExempt = Boolean(customer?.taxExempt);
@@ -220,6 +221,13 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
   const total = Math.round((subtotal - discount + (inclusive ? 0 : tax)) * 100) / 100;
   const taxRow: Array<[string, string]> = taxed ? [[taxExempt ? "Tax (customer is tax-exempt)" : inclusive ? "Tax included" : "Tax", rwf(tax, currency)]] : [];
   const deposit = form.depositMode === "%" ? (total * (num(form.deposit) || 0)) / 100 : num(form.deposit) || 0;
+  const creditLimit = toNumber(customer?.creditLimit);
+  const owed = toNumber(customer?.balance);
+  // A correction already counts in what the customer owes, so only new invoices are compared.
+  const overLimit =
+    isInvoice && !editId && customer && creditLimit > 0 && owed + total > creditLimit
+      ? `${customer.name} owes ${rwf(owed, currency)} against a limit of ${rwf(creditLimit, currency)}; this invoice takes it to ${rwf(owed + total, currency)}.`
+      : "";
 
   function set<K extends keyof Form>(key: K, value: Form[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -407,6 +415,12 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
       return;
     }
     if (!(await dims.confirmMissing(filledProductLines(form.lines)))) return;
+    // Over the limit is a warning that can be approved, not a dead end. The server checks the permission again.
+    let overLimitApproved = false;
+    if (overLimit && can("ar:credit-override")) {
+      overLimitApproved = await confirm({ title: "Over the credit limit", body: `${overLimit} Invoice anyway?`, confirmLabel: "Invoice anyway" });
+      if (!overLimitApproved) return;
+    }
     setBusy(true);
     try {
       let number = form.number;
@@ -425,7 +439,8 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
             dueDate: form.dueDate,
             ...dims.body,
             lines: pricedLines(),
-            description: form.memo.trim() || form.note.trim() || undefined,
+            description: form.memo.trim() || undefined,
+            ...(overLimitApproved ? { creditOverride: true } : {}),
           }),
         });
         number = inv.invoiceNumber;
@@ -569,6 +584,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
       number={saved?.number ?? form.number}
       party={partyName}
       partyAddress={form.billTo}
+      partyTin={customer?.tin ?? undefined}
       dates={isQuote ? [["Date", form.docDate], ["Expiration date", form.expirationDate]] : [["Date", form.docDate], ["Due date", form.dueDate]]}
       lines={previewLines(form.lines, productOptions)}
       totals={[
@@ -677,7 +693,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
       footer={footer}
     >
       <ErrorBanner message={error} onClose={() => setError("")} />
-      <ValidationSummary count={v.count} />
+      <ValidationSummary errors={v.errors} />
       {saved ? (
         <div className="txn-info-banner">
           <div>
@@ -694,7 +710,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
           <div className="txn-doc-card" style={isOrder ? { border: 0 } : undefined}>
             <div className="txn-doc-card-top" style={isOrder ? { padding: "8px 24px 16px" } : undefined}>
               <div>
-                {!isOrder ? <h2 className="txn-doc-title">{title.toUpperCase()}</h2> : null}
+                {!isOrder ? <h2 className="txn-doc-title" style={{ color: String(formStyle.color || "#000000") }}>{title.toUpperCase()}</h2> : null}
                 <CompanyBlock showEmail={!isOrder} showEdit={!isOrder} />
               </div>
               {!isOrder ? (
@@ -718,7 +734,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
                         value={form.customerId}
                         onChange={(id) => pickCustomer(id)}
                         options={customerOptions(customers)}
-                        placeholder={isOrder ? "Add customer" : "Add Customer"}
+                        placeholder="Add customer"
                         invalid={Boolean(v.errors.customerId)}
                         addLabel="Add new customer"
                         onAdd={() => setAddCustomer(true)}
@@ -1012,16 +1028,14 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
                 </div>
               ) : null}
               {!isOrder && offerDiscount ? (
-                <>
-                  <button type="button" className="txn-link" onClick={() => setShowEditTotals((s) => !s)}>
-                    Edit totals
-                  </button>
-                  {showEditTotals ? (
-                    <TField label="Discount %" error={v.errors.discountPct}>
-                      <input className="txn-input num w-xs" value={form.discountPct} onChange={(e) => set("discountPct", e.target.value.replace(/[^\d.]/g, ""))} placeholder="0" />
-                    </TField>
-                  ) : null}
-                </>
+                <TField label="Discount %" error={v.errors.discountPct}>
+                  <input className="txn-input num w-xs" aria-label="Discount %" inputMode="decimal" value={form.discountPct} onChange={(e) => set("discountPct", e.target.value.replace(/[^\d.]/g, ""))} placeholder="0" />
+                </TField>
+              ) : null}
+              {overLimit ? (
+                <p className="small text-negative" role="status" style={{ maxWidth: 360, margin: 0 }}>
+                  {overLimit} {can("ar:credit-override") ? "You'll be asked to confirm when you save." : "Someone allowed to sell over credit limits has to post it."}
+                </p>
               ) : null}
             </div>
           </div>
@@ -1038,7 +1052,7 @@ export function SalesDocForm({ kind }: { kind: SalesDocKind }) {
           }}
         />
       ) : null}
-      {recurring ? <RecurringModal kind={kind as TxnKind} defaultName={`${partyName || title} recurring`} partyName={partyName || undefined} amount={total} template={isInvoice ? { customerId: form.customerId, ...dims.body, lines: pricedLines(), description: form.memo.trim() || form.note.trim() || undefined, dueInDays: daysBetween(form.docDate, form.dueDate) } : undefined} onClose={() => setRecurring(false)} /> : null}
+      {recurring ? <RecurringModal kind={kind as TxnKind} defaultName={`${partyName || title} recurring`} partyName={partyName || undefined} amount={total} template={isInvoice ? { customerId: form.customerId, ...dims.body, lines: pricedLines(), description: form.memo.trim() || undefined, dueInDays: daysBetween(form.docDate, form.dueDate) } : undefined} onClose={() => setRecurring(false)} /> : null}
       {tour !== null ? <TourPopover step={tour} onStep={setTour} title={title} /> : null}
       {review ? (
         <ReviewModal
@@ -1133,7 +1147,7 @@ function CustomisePanel({ isOrder, custom, setCustom, onClose }: { isOrder: bool
 const TOUR = [
   ["Pick a customer", "Start by choosing who you're billing. Their terms and address fill in for you."],
   ["Add products or services", "Each line needs an amount. Choose a product to fill the description, or type your own."],
-  ["Check the totals", "Subtotal and total update as you type. Use Edit totals to add a discount."],
+  ["Check the totals", "Subtotal and total update as you type. Enter a Discount % under the totals to take money off."],
   ["Save or send", "Save keeps a copy; Review and send previews the email before it goes out."],
 ];
 

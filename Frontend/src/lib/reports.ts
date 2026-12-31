@@ -20,7 +20,7 @@ const POSITION = "/reports/statements?tab=position";
 const INCOME = "/reports/statements";
 
 const BS = [R("Balance Sheet Comparison", POSITION), R("Balance Sheet Detail", POSITION), R("Balance Sheet Summary", POSITION), R("Statement of Cash Flows", "/reports/statements?tab=cashflow")];
-const PL_MORE = [R("Profit and Loss as % of total income"), R("Profit and Loss year-to-date comparison", INCOME), R("Quarterly Profit and Loss Summary")];
+const PL_MORE = [R("Profit and Loss as % of total income"), R("Quarterly Profit and Loss Summary")];
 
 export const REPORT_SECTIONS: ReportSection[] = [
   {
@@ -60,7 +60,7 @@ export const REPORT_SECTIONS: ReportSection[] = [
   {
     title: "For my accountant",
     left: [R("Account List"), R("Balance Sheet", POSITION), ...BS, R("Invalid Journal Transactions", "/exceptions"), R("General Ledger", "/ledger"), R("General Ledger List", "/ledger"), R("Journal", "/journals"), R("Recurring Template List", "/accounting/recurring-transactions"), R("Profit and Loss", INCOME), R("Profit and Loss by Customer")],
-    right: [R("Profit and Loss by Month"), R("Profit and Loss Comparison", INCOME), ...PL_MORE, R("Recent Transactions", "/banking/transactions"), R("Reconciliation Reports", "/banking/reconciliation"), R("Trial Balance", "/reports/trial-balance"), R("Adjusted Trial Balance", "/reports/trial-balance"), R("Transaction Detail by Account", "/ledger"), R("Transaction List by Date", "/ledger"), R("Transaction List with Splits", "/ledger")],
+    right: [R("Profit and Loss by Month"), R("Profit and Loss Comparison", INCOME), ...PL_MORE, R("Recent Transactions", "/banking/transactions"), R("Reconciliation Reports", "/banking/reconciliation"), R("Trial Balance", "/reports/trial-balance")],
   },
   { title: "Time", left: [R("Time list", "/time"), R("Time Activities by Employee Detail"), R("Time Summary by Pay Type")], right: [R("Unbilled time"), R("Billed time"), R("Time by customer")] },
 ];

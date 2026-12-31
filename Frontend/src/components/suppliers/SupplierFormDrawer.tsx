@@ -1,3 +1,4 @@
+import { isPhone, PHONE_MESSAGE } from "../../lib/validation";
 import { SUPPLIER_CATEGORIES } from "@exceledge/accounting-domain-web";
 import { AlertTriangle, Building2, ChevronDown, CreditCard, FileText, MapPin, User } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
@@ -124,6 +125,8 @@ function validate(d: Draft, editing: boolean): Errors {
   if (!d.name.trim()) e.name = "Display name is required";
   if (d.email.trim() && !EMAIL.test(d.email.trim())) e.email = "Enter a valid email address";
   if (d.tin && !/^\d{9}$/.test(d.tin)) e.tin = "TIN must be 9 digits";
+  if (!isPhone(d.telephone)) e.telephone = PHONE_MESSAGE;
+  if (!isPhone(d.mobile)) e.mobile = PHONE_MESSAGE;
   if (d.website.trim() && !/^(https?:\/\/)?[^\s.]+\.[^\s]+$/i.test(d.website.trim())) e.website = "Enter a web address like example.com";
   const terms = Number(d.terms);
   if (!Number.isInteger(terms) || terms < 0 || terms > 365) e.terms = "Days must be between 0 and 365";
@@ -437,11 +440,11 @@ export function SupplierFormDrawer({
             <Field label="Email" error={show("email")}>
               <input className="input" type="email" value={d.email} onChange={(e) => set("email", e.target.value)} onBlur={blur("email")} autoComplete="off" />
             </Field>
-            <Field label="Phone">
-              <input className="input" type="tel" value={d.telephone} onChange={(e) => set("telephone", e.target.value)} placeholder="+250 7…" />
+            <Field label="Phone" error={show("telephone")}>
+              <input className="input" type="tel" aria-invalid={Boolean(show("telephone"))} value={d.telephone} onChange={(e) => set("telephone", e.target.value)} placeholder="+250 7…" />
             </Field>
-            <Field label="Mobile">
-              <input className="input" type="tel" value={d.mobile} onChange={(e) => set("mobile", e.target.value)} />
+            <Field label="Mobile" error={show("mobile")}>
+              <input className="input" type="tel" aria-invalid={Boolean(show("mobile"))} value={d.mobile} onChange={(e) => set("mobile", e.target.value)} />
             </Field>
             <Field label="Website" error={show("website")}>
               <input className="input" value={d.website} onChange={(e) => set("website", e.target.value)} onBlur={blur("website")} placeholder="example.com" />

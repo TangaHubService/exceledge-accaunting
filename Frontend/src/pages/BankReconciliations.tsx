@@ -161,7 +161,7 @@ function EditStatementForm({ rec, onClose, onSaved }: { rec: Reconciliation; onC
 
 function Checks({ rec }: { rec: Reconciliation }) {
   const items: Array<[boolean, string, string]> = [
-    [rec.checks.statementImported, "Statement imported", "Import the bank statement for this account"],
+    [rec.checks.itemsChecked, "Statement imported or entries ticked as cleared", "Import the bank statement, or tick the entries that have cleared"],
     [rec.checks.allLinesAccounted, "Every statement line matched or recorded", `${plural(rec.unrecorded.length, "line")} still to match or record`],
     [rec.checks.differenceZero, "Difference is zero", `Out by ${amount(rec.summary.difference, 2)}`],
     [rec.checks.periodOpen, "Accounting period is open", "Open the period for the statement date to record adjustments"],
@@ -291,6 +291,7 @@ function ReconciliationReport({ rec }: { rec: Reconciliation }) {
           <dt>Period</dt>
           <dd>
             {date(rec.periodStart)} – {date(rec.statementDate)}
+            <span className="sub">Starts after the last completed reconciliation, or on the account's reconcile-from date</span>
           </dd>
         </div>
         <div>

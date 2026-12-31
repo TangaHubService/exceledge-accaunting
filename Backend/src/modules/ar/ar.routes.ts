@@ -1,3 +1,4 @@
+import { isPhone, PHONE_MESSAGE } from "../../lib/phone";
 import { documentLocation } from "../../lib/dimensions";
 import { documentTotals } from "../../lib/document-totals";
 import { Router } from "express";
@@ -101,8 +102,8 @@ const customerFields = {
     .nullable()
     .or(z.literal("").transform(() => null)),
   contactPerson: optionalText,
-  telephone: optionalText,
-  mobile: optionalText,
+  telephone: optionalText.refine(isPhone, PHONE_MESSAGE),
+  mobile: optionalText.refine(isPhone, PHONE_MESSAGE),
   email: z.string().trim().email("Email is not valid").optional().nullable().or(z.literal("").transform(() => null)),
   website: optionalText,
   physicalAddress: optionalText,

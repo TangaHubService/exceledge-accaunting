@@ -1,3 +1,4 @@
+import { byTypeThenCode } from "../lib/txn";
 import { COUNTRIES } from "../lib/countries";
 import { Plus } from "lucide-react";
 import { type FormEvent, type ReactNode, useMemo, useState } from "react";
@@ -744,7 +745,7 @@ const DEFAULT_ACCOUNT_GROUPS: Array<{ title: string; keys: Array<[string, string
 export function accountOptions(accounts: Account[], filter: (a: Account) => boolean = (a) => a.isActive): SelectOption[] {
   return accounts
     .filter(filter)
-    .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }))
+    .sort(byTypeThenCode)
     .map((a) => ({ value: a.id, label: a.name, prefix: a.code, group: humanize(a.type) }));
 }
 

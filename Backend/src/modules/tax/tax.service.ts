@@ -20,6 +20,7 @@ import { writeAudit } from "../audit/audit.service";
 import { createAndPostJournal } from "../journals/journal.service";
 import { glBalance, isoDay, startOfDay, endOfDay } from "../banking/banking.service";
 import { normalizePage, pageArgs } from "../../lib/pagination";
+import { vatTaxableSchedule } from "./vat-taxable";
 
 export type Actor = {
   erpUserId?: number;
@@ -560,7 +561,7 @@ export async function vatReport(companyId: string, from?: string, to?: string) {
             taxCode: { in: codeList },
             invoice: { companyId, status: "POSTED", invoiceDate: { gte: start, lte: end } },
           },
-          include: { invoice: { select: { id: true, invoiceNumber: true, invoiceDate: true } } },
+          include: { invoice: { select: { id: true, invoiceNumber: true, invoiceDate: true, exchangeRate: true } } },
           orderBy: [{ invoice: { invoiceDate: "asc" } }, { lineNumber: "asc" }],
         }),
         prisma.apBillLine.findMany({
@@ -568,7 +569,7 @@ export async function vatReport(companyId: string, from?: string, to?: string) {
             taxCode: { in: codeList },
             bill: { companyId, status: "POSTED", billDate: { gte: start, lte: end } },
           },
-          include: { bill: { select: { id: true, billNumber: true, billDate: true } } },
+          include: { bill: { select: { id: true, billNumber: true, billDate: true, exchangeRate: true } } },
           orderBy: [{ bill: { billDate: "asc" } }, { lineNumber: "asc" }],
         }),
       ])
@@ -597,12 +598,12 @@ export async function vatReport(companyId: string, from?: string, to?: string) {
     };
   };
   const zeroRated = [
-    ...saleLines.filter((l) => byCode.get(l.taxCode ?? "")?.taxType === "ZERO_RATED").map((l) => memoLine(l.id, l.invoice.invoiceDate, l.invoice.invoiceNumber, l.description, l.taxCode, l.net, "SALE")),
-    ...purchaseLines.filter((l) => byCode.get(l.taxCode ?? "")?.taxType === "ZERO_RATED").map((l) => memoLine(l.id, l.bill.billDate, l.bill.billNumber, l.description, l.taxCode, l.net, "PURCHASE")),
+    ...saleLines.filter((l) => byCode.get(l.taxCode ?? "")?.taxType === "ZERO_RATED").map((l) => memoLine(l.id, l.invoice.invoiceDate, l.invoice.invoiceNumber, l.description, l.taxCode, roundMoney(money(l.net) * money(l.invoice.exchangeRate)), "SALE")),
+    ...purchaseLines.filter((l) => byCode.get(l.taxCode ?? "")?.taxType === "ZERO_RATED").map((l) => memoLine(l.id, l.bill.billDate, l.bill.billNumber, l.description, l.taxCode, roundMoney(money(l.net) * money(l.bill.exchangeRate)), "PURCHASE")),
   ];
   const exempt = [
-    ...saleLines.filter((l) => byCode.get(l.taxCode ?? "")?.taxType === "EXEMPT").map((l) => memoLine(l.id, l.invoice.invoiceDate, l.invoice.invoiceNumber, l.description, l.taxCode, l.net, "SALE")),
-    ...purchaseLines.filter((l) => byCode.get(l.taxCode ?? "")?.taxType === "EXEMPT").map((l) => memoLine(l.id, l.bill.billDate, l.bill.billNumber, l.description, l.taxCode, l.net, "PURCHASE")),
+    ...saleLines.filter((l) => byCode.get(l.taxCode ?? "")?.taxType === "EXEMPT").map((l) => memoLine(l.id, l.invoice.invoiceDate, l.invoice.invoiceNumber, l.description, l.taxCode, roundMoney(money(l.net) * money(l.invoice.exchangeRate)), "SALE")),
+    ...purchaseLines.filter((l) => byCode.get(l.taxCode ?? "")?.taxType === "EXEMPT").map((l) => memoLine(l.id, l.bill.billDate, l.bill.billNumber, l.description, l.taxCode, roundMoney(money(l.net) * money(l.bill.exchangeRate)), "PURCHASE")),
   ];
 
   return {
@@ -621,6 +622,7 @@ export async function vatReport(companyId: string, from?: string, to?: string) {
     inputLines,
     zeroRated,
     exempt,
+    taxable: await vatTaxableSchedule(companyId, start, end, { output: outputGross, input: inputGross }),
     payments: paid.map((p) => ({
       id: p.id,
       number: p.number,

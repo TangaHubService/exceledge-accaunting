@@ -186,7 +186,7 @@ export function ProjectForm({ id }: { id?: string }) {
       }
     >
       <div style={{ background: "#eef3fb", margin: "-14px -28px -32px", padding: "28px", minHeight: "100%" }}>
-        <ValidationSummary count={v.count} />
+        <ValidationSummary errors={v.errors} />
         <section className="txn-doc-card" style={{ padding: "18px 30px 26px", marginBottom: 26, borderRadius: 14 }}>
           <button type="button" className="txn-collapser" onClick={() => setDetailsOpen((o) => !o)} aria-expanded={detailsOpen}>
             {detailsOpen ? <ChevronDown size={24} /> : <ChevronRight size={24} />} Project details

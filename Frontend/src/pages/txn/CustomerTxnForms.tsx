@@ -288,7 +288,7 @@ export function ReceivePaymentForm() {
       }
     >
       <ErrorBanner message={error} onClose={() => setError("")} />
-      <ValidationSummary count={v.count} />
+      <ValidationSummary errors={v.errors} />
       <HeaderBand
         collapsible={false}
         amountLabel="Amount received"
@@ -778,7 +778,7 @@ export function CustomerLineForm({ kind }: { kind: LineKind }) {
       }
     >
       <ErrorBanner message={error} onClose={() => setError("")} />
-      <ValidationSummary count={v.count} />
+      <ValidationSummary errors={v.errors} />
       <HeaderBand amountLabel={cfg.amountLabel} amountValue={rwf(total, currency)} summary={customer ? `${customer.name} · ${date(form.date)}` : "No customer chosen"}>
         <div className="txn-row">
           <CustomerField

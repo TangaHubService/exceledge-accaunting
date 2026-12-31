@@ -170,7 +170,7 @@ button.co-name:hover { background: #f2f4f7; }
 .answer-value { margin: 6px 0 2px; font-size: clamp(1.125rem, 0.8rem + 0.75vw, 1.5rem); line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .answer-value.bad { color: var(--negative); }
 .answer-label { font-size: 0.8125rem; }
-.answer-label small { display: block; color: var(--muted); font-size: 0.6875rem; }
+.answer-label small { display: block; color: var(--muted); font-size: 0.75rem; }
 .answer-note { margin-top: 6px; color: var(--muted); font-size: 0.75rem; }
 .home-two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 14px; align-items: start; }
 .year-notice { align-items: center; margin-bottom: 16px; }

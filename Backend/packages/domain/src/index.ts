@@ -1205,7 +1205,7 @@ export function assertCreditAvailable(input: {
   if (limit <= 0) return;
   const next = roundMoney(Number(input.outstanding) + Number(input.additional));
   if (next > limit + 0.0001 && !input.allowOverride) {
-    throw new Error("Credit limit exceeded");
+    throw new Error(`Credit limit exceeded: the limit is ${limit}, and this would take what is owed to ${next}. Someone allowed to sell over credit limits can approve it.`);
   }
 }
 

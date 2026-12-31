@@ -5,7 +5,7 @@ import { useCompany } from "../../lib/company";
 import { amount, date, humanize, isoDay } from "../../lib/format";
 import type { ProductItem } from "../../lib/txn";
 import { useResource, useSession } from "../../lib/session";
-import type { AccountType, ItemDetail, ItemDuplicate, ItemType, Supplier, TaxCode, TaxType } from "../../lib/types";
+import type { AccountType, ItemDetail, ItemDuplicate, ItemType, Supplier, TaxCode, TaxSettings, TaxType } from "../../lib/types";
 import { Footer, FormError, MoneyInput, parseAmount, useSubmit } from "../forms";
 import { Select } from "../Select";
 import { Section } from "../suppliers/SupplierFormDrawer";
@@ -167,6 +167,14 @@ function ItemForm({
   const suppliers = useResource<Supplier[]>(can("ap:view") ? "/api/v1/ap/suppliers" : null);
   const [d, setD] = useState<Draft>(() => draftFrom(item, !editing && Boolean(item), initialName, ownsStock));
   const [submitted, setSubmitted] = useState(false);
+  // A new item in a VAT-registered company starts on the default tax codes instead of none.
+  const taxSettings = useResource<TaxSettings>(!item && can("tax:view") ? "/api/v1/tax/settings" : null);
+  useEffect(() => {
+    const t = taxSettings.data;
+    if (!t?.vatRegistered) return;
+    const code = (id: string | null, types: TaxType[]) => t.codes.find((c) => c.id === id)?.code ?? t.codes.find((c) => c.isActive && types.includes(c.taxType) && Number(c.ratePercent) > 0)?.code ?? "";
+    setD((x) => ({ ...x, salesTaxCode: x.salesTaxCode || code(t.defaultOutputTaxCodeId, ["OUTPUT_VAT"]), purchaseTaxCode: x.purchaseTaxCode || code(t.defaultInputTaxCodeId, ["INPUT_VAT"]) }));
+  }, [taxSettings.data]);
   const [touched, setTouched] = useState<Partial<Record<keyof Draft, boolean>>>({});
   const [open, setOpen] = useState<Record<SectionId, boolean>>({ sales: true, purchasing: true, stock: true });
   const [dupes, setDupes] = useState<ItemDuplicate[]>([]);

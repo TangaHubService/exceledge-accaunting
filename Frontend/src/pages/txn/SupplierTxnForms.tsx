@@ -260,7 +260,7 @@ const CAT_BACK: Record<CatKind, string> = { bill: "/bills", cheque: "/banking", 
 
 export function CategoryTxnForm({ kind }: { kind: CatKind }) {
   const { api } = useSession();
-  const { toast } = useFeedback();
+  const { toast, confirm } = useFeedback();
 
   const contact = useCompanyContact();
   const { query } = useLocation();
@@ -342,6 +342,10 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
   const partyName = supplier?.name ?? payee?.name ?? "";
   const bank = banks.data?.find((b) => b.id === form.account);
   const set = <K extends keyof CatForm>(k: K, val: CatForm[K]) => (setForm((f) => ({ ...f, [k]: val })), v.clear(k));
+  const inputVatDoubt =
+    supplier && !supplier.vatRegistered && itemTax > 0 && kind !== "purchase-order"
+      ? `${supplier.name} is recorded as not VAT registered, but this carries ${rwf(itemTax, currency)} of input VAT, which would go into the VAT return.`
+      : "";
 
   function pickSupplier(id: string, list: Supplier[] = suppliers) {
     const s = list.find((x) => x.id === id);
@@ -537,6 +541,8 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
     }
     if (!(await v.validate(schema, form))) return;
     if (!(await dims.confirmMissing([...filledCategoryLines(form.lines), ...filledProductLines(itemLines)]))) return;
+    // Input VAT is normally claimable only on an invoice from a VAT-registered supplier.
+    if (inputVatDoubt && !(await confirm({ title: "Supplier is not marked VAT registered", body: `${inputVatDoubt} Save with input VAT anyway?`, confirmLabel: "Save with VAT" }))) return;
     setBusy(true);
     try {
       const result = await post(after === "approval");
@@ -694,7 +700,8 @@ export function CategoryTxnForm({ kind }: { kind: CatKind }) {
     >
       <ErrorBanner message={error} onClose={() => setError("")} />
       {purchaseOrdersOff ? <p className="notice-inline" role="alert">Purchase orders are turned off in Expenses settings, so this one can't be saved. Turn them on under Settings, Expenses.</p> : null}
-      <ValidationSummary count={v.count} />
+      <ValidationSummary errors={v.errors} />
+      {inputVatDoubt ? <p className="notice-inline" role="status">{inputVatDoubt} Check the supplier's VAT status on their profile.</p> : null}
       <HeaderBand
         amountLabel={wideBand ? undefined : amountLabel}
         amountValue={wideBand ? undefined : rwf(total, currency)}
@@ -1049,7 +1056,7 @@ export function ItemReceiptForm() {
         />
       }
     >
-      <ValidationSummary count={v.count} />
+      <ValidationSummary errors={v.errors} />
       <HeaderBand collapsible={false}>
         <div className="txn-row">
           <TField label="Supplier" required error={v.errors.supplierId} className="w-md">
@@ -1294,7 +1301,7 @@ export function PayBillsForm() {
       {rangeChip && from ? (
         <div style={{ margin: "14px 0" }}>
           <span className="txn-chip">
-            <Calendar size={15} /> Due Date: {date(from)}–{date(today)}
+            <Calendar size={15} /> Due from {date(from)}, including bills not yet due
             <button type="button" className="txn-icon sm" aria-label="Remove due date filter" onClick={() => setRangeChip(false)}>
               <X size={16} />
             </button>

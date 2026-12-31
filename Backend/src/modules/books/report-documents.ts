@@ -254,6 +254,16 @@ export async function vatDocument(companyId: string, v: Awaited<ReturnType<typeo
         ],
         rows: Object.entries(totals).map(([label, amount]) => ({ label: label.replace(/([A-Z])/g, " $1").toLowerCase(), amount })),
       },
+      {
+        title: "Value of sales and purchases",
+        columns: [
+          { key: "side", header: "Side", width: 12 },
+          { key: "label", header: "Rate", width: 40 },
+          { key: "taxable", header: "Taxable value", type: "money" as const },
+          { key: "vat", header: "VAT", type: "money" as const },
+        ],
+        rows: v.taxable.map((t) => ({ ...t, side: t.side === "SALE" ? "Sales" : "Purchases" })),
+      },
       { title: "Output VAT", columns: lineCols, rows: v.outputLines, totals: { description: "Total output VAT", amount: v.outputLines.reduce((s, l) => s + l.amount, 0) } },
       { title: "Input VAT", columns: lineCols, rows: v.inputLines, totals: { description: "Total input VAT", amount: v.inputLines.reduce((s, l) => s + l.amount, 0) } },
       {

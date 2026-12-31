@@ -596,7 +596,7 @@ export async function listJournals(
   return prisma.journal.findMany({
     where,
     include: { lines: { include: { account: true }, orderBy: { lineNumber: "asc" } } },
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ journalDate: "desc" }, { journalNumber: "desc" }],
     take: Math.min(filters.limit ?? 50, 200),
   });
 }

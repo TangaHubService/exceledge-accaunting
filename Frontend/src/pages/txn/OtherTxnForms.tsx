@@ -185,7 +185,7 @@ export function BankDepositForm() {
       }
     >
       <ErrorBanner message={error} onClose={() => setError("")} />
-      <ValidationSummary count={v.count} />
+      <ValidationSummary errors={v.errors} />
       <HeaderBand collapsible={false} amountLabel="AMOUNT" amountValue={rwf(total, currency)}>
         <div className="txn-row" style={{ alignItems: "flex-end" }}>
           <TField label="Account" required error={v.errors.account} className="w-md">
@@ -439,7 +439,7 @@ export function JournalEntryForm() {
 
   const schema = yup.object({
     date: yup.string().required("Choose the journal date"),
-    number: yup.string().trim().required("Enter a journal number").max(30, "Use 30 characters or fewer"),
+    number: yup.string().trim().required("Enter a reference number").max(30, "Use 30 characters or fewer"),
     memo: yup.string().max(1000, "Use 1,000 characters or fewer"),
     lines: yup
       .array()
@@ -492,7 +492,7 @@ export function JournalEntryForm() {
       }
       const status = mode === "post" ? "Posted" : mode === "submit" ? "Submitted" : "Draft";
       indexTxn({ id: j.id, kind: "journal", number: j.journalNumber ?? form.number, date: form.date, party: "", amount: debits, memo: form.memo, status, posted: mode === "post" });
-      toast(`Journal entry #${form.number} ${mode === "post" ? "posted" : mode === "submit" ? "submitted for approval" : "saved as a draft"}`);
+      toast(`Journal ${j.journalNumber ?? form.number} ${mode === "post" ? "posted" : mode === "submit" ? "submitted for approval" : "saved as a draft"}`);
       if (mode === "close" || mode === "post" || mode === "submit") return navigate("/journals");
       setForm(blank());
       setFiles([]);
@@ -536,14 +536,14 @@ export function JournalEntryForm() {
   }
 
   const saveItems = [
-    { label: "Save and close", onSelect: () => void save("close") },
+    { label: "Save draft and close", onSelect: () => void save("close") },
     ...(can("journal:post") ? [{ label: "Save and post", onSelect: () => void save("post") }] : []),
     { label: "Save and submit for approval", onSelect: () => void save("submit") },
   ];
 
   return (
     <TxnPage
-      title={`Journal Entry #${form.number}`}
+      title="New journal entry"
       kind="journal"
       brand={false}
       onClose={() => navigate("/journals")}
@@ -568,22 +568,22 @@ export function JournalEntryForm() {
           right={
             <>
               <button type="button" className="txn-btn-outline blue" onClick={() => void save("draft")} disabled={busy}>
-                Save
+                Save draft
               </button>
-              <SplitButton label="Save and new" onClick={() => void save("new")} busy={busy} items={saveItems} />
+              <SplitButton label="Save draft and new" onClick={() => void save("new")} busy={busy} items={saveItems} />
             </>
           }
         />
       }
     >
       <ErrorBanner message={error} onClose={() => setError("")} />
-      <ValidationSummary count={v.count} />
+      <ValidationSummary errors={v.errors} />
       <HeaderBand collapsible={false} aside={<button type="button" className="txn-btn-outline blue" style={{ fontWeight: 500 }} onClick={() => setImporting(true)}>Import</button>}>
         <div className="txn-row">
           <TField label="Journal date" required error={v.errors.date} className="w-sm">
             <input className="txn-input" type="date" value={form.date} onChange={(e) => (setForm((f) => ({ ...f, date: e.target.value })), v.clear("date"))} />
           </TField>
-          <TField label="Journal no." required error={v.errors.number} className="txn-w-800">
+          <TField label="Reference no." required error={v.errors.number} className="txn-w-800">
             <input className="txn-input" value={form.number} onChange={(e) => (setForm((f) => ({ ...f, number: e.target.value })), v.clear("number"))} />
           </TField>
         </div>
@@ -790,7 +790,7 @@ export function InventoryAdjustmentForm() {
         />
       }
     >
-      <ValidationSummary count={v.count} />
+      <ValidationSummary errors={v.errors} />
       <HeaderBand collapsible={false}>
         <div className="txn-row">
           <TField label="Adjustment type" className="w-md">
@@ -970,7 +970,7 @@ export function PayDownCreditCardForm() {
       }
     >
       <ErrorBanner message={error} onClose={() => setError("")} />
-      <ValidationSummary count={v.count} />
+      <ValidationSummary errors={v.errors} />
       <div style={{ display: "flex", gap: 40, alignItems: "flex-start", paddingTop: 20 }}>
         <div style={{ width: "min(890px, 100%)", display: "grid", gap: 16 }}>
           <h2 style={{ margin: 0, fontSize: "var(--fs-2xl)" }}>Record payments made to your balance</h2>

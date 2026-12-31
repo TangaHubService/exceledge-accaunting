@@ -1,6 +1,6 @@
 import { ArrowLeft, CalendarClock, Mail, MapPin, Phone } from "lucide-react";
 import { type ReactNode, useCallback, useState } from "react";
-import { AllocateDepositForm, CreditNoteForm, DebitNoteForm, DepositForm, InvoiceForm, ReceiptForm } from "../components/ArForms";
+import { AllocateDepositForm, CreditNoteForm, DebitNoteForm, DepositForm, ReceiptForm } from "../components/ArForms";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
 import { CustomFieldsPanel } from "../components/CustomFieldsPanel";
 import { ApplyCreditsDrawer } from "../components/customers/ApplyCreditsDrawer";
@@ -38,7 +38,7 @@ import { CustomerStatusBadge } from "./Customers";
 import { InvoiceDrawer } from "./Invoices";
 
 type Tab = "overview" | "transactions" | "invoices" | "payments" | "credit-notes" | "statements" | "notes";
-type Dialog = null | "invoice" | "receipt" | "credit" | "debit" | "deposit" | "edit" | "apply" | "merge";
+type Dialog = null | "receipt" | "credit" | "debit" | "deposit" | "edit" | "apply" | "merge";
 
 const TABS: Array<[Tab, string]> = [
   ["overview", "Overview"],
@@ -267,7 +267,7 @@ export function CustomerDetail({ id }: { id: string }) {
                       label="New transaction"
                       triggerClassName="btn btn-primary"
                       items={[
-                        canInvoice && { label: "Invoice", onSelect: () => setDialog("invoice") },
+                        canInvoice && { label: "Invoice", onSelect: () => navigate(`/sales/invoice/new?customer=${c.id}`) },
                         { label: "Receive payment", onSelect: () => setDialog("receipt") },
                         { label: "Deposit", onSelect: () => setDialog("deposit") },
                         { label: "Credit note", onSelect: () => setDialog("credit") },
@@ -443,7 +443,6 @@ export function CustomerDetail({ id }: { id: string }) {
               />
             )}
 
-            {dialog === "invoice" && <InvoiceForm customer={c} onClose={close} onSaved={saved} />}
             {dialog === "receipt" && <ReceiptForm customer={c} invoiceNumber={receiveFor} onClose={close} onSaved={saved} />}
             {dialog === "credit" && <CreditNoteForm customer={c} onClose={close} onSaved={saved} />}
             {dialog === "debit" && <DebitNoteForm customer={c} onClose={close} onSaved={saved} />}
@@ -684,7 +683,7 @@ function Overview({
           {detail("Terms", c.creditPeriodDays ? `Net ${c.creditPeriodDays}` : "Due on receipt")}
           {detail("Payment method", c.preferredPaymentMethod && humanize(c.preferredPaymentMethod))}
           {detail("Credit limit", toNumber(c.creditLimit) > 0 ? `${currency} ${amount(c.creditLimit)}` : "No limit")}
-          {detail("Credit status", humanize(c.creditStatus))}
+          {detail("Credit status", toNumber(c.creditLimit) > 0 && toNumber(c.balance) > toNumber(c.creditLimit) ? `${humanize(c.creditStatus)} · over limit` : humanize(c.creditStatus))}
           {detail("Currency", c.currency)}
           {detail("Notes", c.notes && <span className="pre">{c.notes}</span>)}
         </dl>

@@ -63,6 +63,7 @@ const moneyBody = z.object({
 
 bankingRouter.get("/dashboard", handle((req) => banking.bankingDashboard(req.companyId!)));
 bankingRouter.get("/cash-position", handle((req) => banking.cashPosition(req.companyId!, str(req.query.asOf))));
+bankingRouter.get("/cash-held", handle((req) => banking.cashHeld(req.companyId!)));
 bankingRouter.get("/accounts", handle((req) => banking.listFinancialAccounts(req.companyId!, { includeInactive: req.query.all === "1" })));
 bankingRouter.get("/accounts/:id", handle((req) => banking.getFinancialAccount(req.companyId!, req.params.id)));
 bankingRouter.get("/accounts/:id/cashbook", handle((req) => banking.cashbook(req.companyId!, req.params.id, { from: str(req.query.from), to: str(req.query.to) })));
@@ -226,6 +227,14 @@ bankingRouter.post(
   handle(async (req) => {
     const body = z.object({ lineIds: z.array(z.string()).max(200).default([]), entryIds: z.array(z.string()).max(200).default([]) }).parse(req.body);
     return recon.createMatch(req.companyId!, req.params.id, body, actor(req));
+  }, 201),
+);
+bankingRouter.post(
+  "/accounts/:id/cleared",
+  requireCapability("bank:manage"),
+  handle(async (req) => {
+    const { entryIds } = z.object({ entryIds: z.array(z.string()).min(1).max(500) }).parse(req.body);
+    return recon.clearEntries(req.companyId!, req.params.id, entryIds, actor(req));
   }, 201),
 );
 bankingRouter.delete("/matches/:id", requireCapability("bank:manage"), handle((req) => recon.removeMatch(req.companyId!, req.params.id, actor(req))));

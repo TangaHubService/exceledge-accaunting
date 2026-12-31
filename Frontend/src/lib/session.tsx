@@ -71,6 +71,16 @@ function readRefreshToken() {
 
 let refreshing: Promise<string | null> | null = null;
 
+const ACCESS_CACHE = "ee.access";
+function cachedAccess(key: string) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(ACCESS_CACHE) ?? "null") as { key: string; capabilities: string[]; customRole: Session["customRole"] } | null;
+    return saved?.key === key ? { key, capabilities: new Set(saved.capabilities), customRole: saved.customRole } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** ERP access tokens are short-lived; trade the refresh token for a new pair once, shared by concurrent callers. */
 function refreshAccessToken(): Promise<string | null> {
   const refreshToken = readRefreshToken();
@@ -175,8 +185,9 @@ export function SessionProvider({
   const claims = useMemo(() => decodeClaims(token), [token]);
   const roleCapabilities = useMemo(() => new Set<string>(capabilitiesForRole(claims?.role)), [claims]);
   // Effective access comes from the server (a custom role replaces the built-in role's access).
-  const [access, setAccess] = useState<{ key: string; capabilities: Set<string>; customRole: Session["customRole"] } | null>(null);
   const accessKey = `${claims?.userId ?? ""}:${(claims as { activeOrganizationId?: number } | null)?.activeOrganizationId ?? ""}:${claims?.role ?? ""}`;
+  // The last answer for this person and company shows screens at once; it is asked again on every load, and the server checks every request.
+  const [access, setAccess] = useState<{ key: string; capabilities: Set<string>; customRole: Session["customRole"] } | null>(() => cachedAccess(accessKey));
   const capabilities = access?.key === accessKey ? access.capabilities : roleCapabilities;
   const [expired, setExpired] = useState(false);
 
@@ -244,10 +255,16 @@ export function SessionProvider({
     let cancelled = false;
     call<{ capabilities: string[]; customRole: Session["customRole"] }>("/api/v1/access/me")
       .then(({ data }) => {
-        if (!cancelled) setAccess({ key: accessKey, capabilities: new Set(data.capabilities), customRole: data.customRole });
+        if (cancelled) return;
+        setAccess({ key: accessKey, capabilities: new Set(data.capabilities), customRole: data.customRole });
+        try {
+          sessionStorage.setItem(ACCESS_CACHE, JSON.stringify({ key: accessKey, capabilities: data.capabilities, customRole: data.customRole }));
+        } catch {
+          // Without storage the next load simply waits for the server.
+        }
       })
       .catch(() => {
-        if (!cancelled) setAccess({ key: accessKey, capabilities: roleCapabilities, customRole: null });
+        if (!cancelled) setAccess((known) => (known?.key === accessKey ? known : { key: accessKey, capabilities: roleCapabilities, customRole: null }));
       });
     return () => {
       cancelled = true;

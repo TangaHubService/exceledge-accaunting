@@ -1,3 +1,4 @@
+import { inTransaction } from "../../lib/prisma";
 import {
   assertMatchBalanced,
   autoMatchStatement,
@@ -209,10 +210,12 @@ async function createMatchRecord(
   if (entries.some((e) => e.transactionDate < account.reconcileFrom)) throw new Error("Entries before the reconcile-from date are already treated as cleared");
   if (await prisma.bankMatchEntry.count({ where: { glEntryId: { in: input.entryIds } } })) throw new Error("A book entry is already matched");
   const entryAmounts = entries.map((e) => roundMoney(money(e.debit) - money(e.credit)));
-  assertMatchBalanced(
-    lines.map((l) => money(l.amount)),
-    entryAmounts,
-  );
+  // An entry ticked off by hand has no statement line to agree with; the reconciliation difference proves it.
+  if (input.method !== "CLEARED")
+    assertMatchBalanced(
+      lines.map((l) => money(l.amount)),
+      entryAmounts,
+    );
   const dates = lines.length ? lines.map((l) => l.transactionDate.getTime()) : entries.map((e) => e.transactionDate.getTime());
   return prisma.bankMatch.create({
     data: {
@@ -232,6 +235,17 @@ export async function createMatch(companyId: string, financialAccountId: string,
   const match = await createMatchRecord(companyId, account, { ...input, method: "MANUAL" }, actor);
   await audit(companyId, actor, "MATCH", "BankMatch", match.id, { account: account.name, lines: input.lineIds.length, entries: input.entryIds.length });
   return { matchId: match.id };
+}
+
+/** Ticks book entries as cleared without an imported statement, one match each so each can be unticked. */
+export async function clearEntries(companyId: string, financialAccountId: string, entryIds: string[], actor: Actor = {}) {
+  const account = await loadFinancialAccount(companyId, financialAccountId);
+  const ids = [...new Set(entryIds)];
+  await inTransaction(async () => {
+    for (const id of ids) await createMatchRecord(companyId, account, { lineIds: [], entryIds: [id], method: "CLEARED" }, actor);
+  });
+  await audit(companyId, actor, "MARK_CLEARED", "FinancialAccount", account.id, { account: account.name, entries: ids.length });
+  return { cleared: ids.length };
 }
 
 export async function removeMatch(companyId: string, matchId: string, actor: Actor = {}) {
@@ -440,6 +454,7 @@ async function position(companyId: string, account: FinancialAccount, statementD
     unrecorded: unrecordedRows,
     completeMatchIds: [...complete],
     statementLineCount: lines.length,
+    tickedEntryCount: matchEntries.filter((m) => complete.has(m.matchId) && matches.some((x) => x.id === m.matchId && x.method === "CLEARED")).length,
     clearedEntryCount: entries.length - outstanding.length,
   };
 }
@@ -471,7 +486,7 @@ export async function getReconciliation(companyId: string, id: string) {
     () => false,
   );
   const checks = {
-    statementImported: statementLines > 0,
+    itemsChecked: statementLines > 0 || (data.tickedEntryCount ?? 0) > 0,
     differenceZero: Math.abs(data.summary.difference) < 0.005,
     allLinesAccounted: data.unrecorded.length === 0,
     periodOpen,
@@ -498,7 +513,7 @@ export async function getReconciliation(companyId: string, id: string) {
     clearedEntryCount: data.clearedEntryCount,
     statementLineCount: data.statementLineCount,
     checks,
-    ready: checks.statementImported && checks.differenceZero && checks.allLinesAccounted && checks.periodOpen,
+    ready: checks.itemsChecked && checks.differenceZero && checks.allLinesAccounted && checks.periodOpen,
     workflowEnabled: await workflowEnabled(companyId),
     ...(await reconciliationUsers(rec)),
     preparedAt: rec.preparedAt,
@@ -509,7 +524,7 @@ export async function getReconciliation(companyId: string, id: string) {
 }
 
 function assertReady(rec: Awaited<ReturnType<typeof getReconciliation>>) {
-  if (!rec.checks.statementImported) throw new Error("Import a bank statement for this account first");
+  if (!rec.checks.itemsChecked) throw new Error("Import a bank statement, or tick the entries that have cleared");
   if (!rec.checks.allLinesAccounted) throw new Error(`${rec.unrecorded.length} statement line(s) are not matched or recorded yet`);
   if (!rec.checks.differenceZero) throw new Error(`The reconciliation is out by ${rec.summary.difference}`);
   if (!rec.checks.periodOpen) throw new Error("The accounting period for the statement date is not open");
@@ -538,7 +553,7 @@ export async function completeReconciliation(companyId: string, id: string, acto
   const rec = await getReconciliation(companyId, id);
   if (rec.status === "COMPLETED") throw new Error("This reconciliation is already completed");
   if (rec.workflowEnabled && rec.status !== "APPROVED") throw new Error("The reconciliation must be reviewed and approved before it is completed");
-  if (rec.checks.statementImported && !rec.checks.differenceZero) {
+  if (rec.checks.itemsChecked && !rec.checks.differenceZero) {
     await notify({
       companyId,
       title: "Bank reconciliation out of balance",

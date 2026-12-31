@@ -114,6 +114,9 @@ export function usePayees() {
 
 const EXPENSE_TYPES: AccountType[] = ["COST_OF_SALES", "EXPENSE", "OTHER_EXPENSE", "ASSET"];
 const INCOME_TYPES: AccountType[] = ["INCOME", "OTHER_INCOME"];
+/** Statement order, so each type is one group in a picker instead of repeating as account numbers jump between them. */
+const TYPE_ORDER: AccountType[] = ["ASSET", "LIABILITY", "EQUITY", "INCOME", "OTHER_INCOME", "COST_OF_SALES", "EXPENSE", "OTHER_EXPENSE"];
+export const byTypeThenCode = (x: { type: AccountType; code: string }, y: { type: AccountType; code: string }) => TYPE_ORDER.indexOf(x.type) - TYPE_ORDER.indexOf(y.type) || x.code.localeCompare(y.code, undefined, { numeric: true });
 
 /** GL accounts that accept manual postings, optionally limited to some account types. */
 export function useAccountOptions(types?: AccountType[]) {
@@ -122,6 +125,7 @@ export function useAccountOptions(types?: AccountType[]) {
     () =>
       accounts
         .filter((a) => a.isActive && a.allowManualPost && (!types || types.includes(a.type)))
+        .sort(byTypeThenCode)
         .map((a) => ({ value: a.id, label: a.name, prefix: a.code, group: a.type.replace(/_/g, " ").toLowerCase().replace(/^\w/, (m) => m.toUpperCase()) })),
     [accounts, types],
   );

@@ -44,7 +44,8 @@ export function SignIn({
   const [values, setValues] = useState({
     email: readRememberedEmail() || "",
     password: "",
-    remember: true,
+    // Off unless this browser already remembers an email: shared computers are common.
+    remember: Boolean(readRememberedEmail()),
   });
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
@@ -192,18 +193,6 @@ export function SignIn({
               )}
             </div>
 
-            <div className="ee-signin-remember-row">
-              <label className="check" htmlFor="signin-remember">
-                <input
-                  id="signin-remember"
-                  type="checkbox"
-                  checked={values.remember}
-                  onChange={(e) => setField("remember", e.target.checked)}
-                />
-                Remember me
-              </label>
-            </div>
-
             <div className={`field ${passwordError ? "has-error" : ""}`}>
               <span className="field-row">
                 <label className="field-label" htmlFor="signin-password">
@@ -242,6 +231,18 @@ export function SignIn({
                   {passwordError}
                 </span>
               )}
+            </div>
+
+            <div className="ee-signin-remember-row">
+              <label className="check" htmlFor="signin-remember">
+                <input
+                  id="signin-remember"
+                  type="checkbox"
+                  checked={values.remember}
+                  onChange={(e) => setField("remember", e.target.checked)}
+                />
+                Remember me
+              </label>
             </div>
 
             {error && (
