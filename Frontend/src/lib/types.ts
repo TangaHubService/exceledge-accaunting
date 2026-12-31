@@ -1300,7 +1300,7 @@ export type MatchingWorkspace = {
   entries: BookEntry[];
   matches: Array<{
     id: string;
-    method: "AUTO" | "MANUAL" | "RECORDED";
+    method: "AUTO" | "MANUAL" | "RECORDED" | "CLEARED";
     clearedDate: string;
     locked: boolean;
     createdAt: string;
@@ -1356,7 +1356,7 @@ export type Reconciliation = {
   unrecorded: Array<{ id: string; date: string; amount: number; description: string; reference: string | null; chequeNumber: string | null; kind: StatementLineKind; matched: boolean }>;
   clearedEntryCount: number;
   statementLineCount: number;
-  checks: { statementImported: boolean; differenceZero: boolean; allLinesAccounted: boolean; periodOpen: boolean };
+  checks: { itemsChecked: boolean; differenceZero: boolean; allLinesAccounted: boolean; periodOpen: boolean };
   ready: boolean;
   workflowEnabled: boolean;
   preparedBy: number | null;
@@ -1527,6 +1527,7 @@ export type VatReport = {
     exemptSales: number;
     exemptPurchases: number;
   };
+  taxable: Array<{ side: "SALE" | "PURCHASE"; label: string; rate: number | null; taxable: number; vat: number }>;
   outputLines: Array<{
     id: string;
     date: string;

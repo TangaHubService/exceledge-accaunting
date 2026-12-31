@@ -106,6 +106,9 @@ export function useYupForm<T extends Record<string, unknown>>(
 
 /* ── Shared field helpers ─────────────────────────────────────────── */
 
+export const isPhone = (value: string) => !value.trim() || /^\+?[\d\s().\/-]{6,30}$/.test(value.trim());
+export const PHONE_MESSAGE = "Enter a phone number, such as 0788 000 000";
+
 export const optionalEmail = yup
   .string()
   .trim()
@@ -125,7 +128,7 @@ export const optionalUrl = yup
 export const signInSchema = yup.object({
   email: yup.string().trim().required("Enter your email address").email("Enter a valid email address"),
   password: yup.string().required("Enter your password"),
-  remember: yup.boolean().default(true),
+  remember: yup.boolean().default(false),
 });
 
 const email = yup.string().trim().required("Enter your email address").email("Enter a valid email address");

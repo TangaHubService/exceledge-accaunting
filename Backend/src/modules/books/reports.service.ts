@@ -277,7 +277,25 @@ export function netVatLines(assets: StatementLine[], liabilities: StatementLine[
   const net = input.amount - output.amount || input.comparative - output.comparative;
   const [from, to, moved, beside] = net > 0 ? [liabilities, assets, output, input] : [assets, liabilities, input, output];
   from.splice(from.indexOf(moved), 1);
-  to.splice(to.indexOf(beside) + 1, 0, { ...moved, amount: money4(-moved.amount), comparative: money4(-moved.comparative), classification: beside.classification });
+  to.splice(to.indexOf(beside) + 1, 0, { ...moved, amount: money4(-moved.amount), comparative: money4(-moved.comparative), classification: beside.classification, name: `Less: ${moved.name}` });
+}
+
+/**
+ * An overdrawn bank or cash account is money owed, and an advance paid to a supplier is money owed to the company,
+ * whatever type the account carries. Each shows on the side its balance falls, column by column.
+ */
+export function presentBySide(assets: StatementLine[], liabilities: StatementLine[], advancesId?: string | null) {
+  move(assets, liabilities, (l) => Boolean(l.isCash), " (overdrawn)");
+  move(liabilities, assets, (l) => Boolean(advancesId) && l.accountId === advancesId, "");
+
+  function move(from: StatementLine[], to: StatementLine[], applies: (l: StatementLine) => boolean, suffix: string) {
+    for (const line of [...from]) {
+      if (!applies(line) || (line.amount >= 0 && line.comparative >= 0)) continue;
+      const stay = { ...line, amount: Math.max(line.amount, 0), comparative: Math.max(line.comparative, 0) };
+      from.splice(from.indexOf(line), 1, ...(stay.amount || stay.comparative ? [stay] : []));
+      to.push({ ...line, name: line.name + suffix, amount: money4(Math.max(-line.amount, 0)), comparative: money4(Math.max(-line.comparative, 0)), classification: "CURRENT" });
+    }
+  }
 }
 
 export type StatementOptions = { from?: Date; to?: Date; compareFrom?: Date; compareTo?: Date };
@@ -314,8 +332,9 @@ export async function periodStatements(companyId: string, opts: StatementOptions
 
   const assets = lines(accounts, cur.atEnd, prev.atEnd, ["ASSET"], true);
   const liabilities = lines(accounts, cur.atEnd, prev.atEnd, ["LIABILITY"], true);
-  const defaults = await prisma.defaultPostingAccounts.findUnique({ where: { companyId }, select: { retainedEarningsId: true, inputTaxReceivableId: true, outputTaxPayableId: true } });
+  const defaults = await prisma.defaultPostingAccounts.findUnique({ where: { companyId }, select: { retainedEarningsId: true, inputTaxReceivableId: true, outputTaxPayableId: true, supplierAdvancesId: true } });
   netVatLines(assets, liabilities, defaults?.inputTaxReceivableId, defaults?.outputTaxPayableId);
+  presentBySide(assets, liabilities, defaults?.supplierAdvancesId);
   const equity = lines(accounts, cur.atEnd, prev.atEnd, ["EQUITY"]);
   if (Math.abs(cur.priorYearsUnclosed) > 0.0001 || Math.abs(prev.priorYearsUnclosed) > 0.0001) {
     equity.push({ code: "RE-UNCLOSED", name: "Prior years' profit not yet closed", amount: cur.priorYearsUnclosed, comparative: prev.priorYearsUnclosed });

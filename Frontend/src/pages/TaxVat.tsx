@@ -71,6 +71,35 @@ export function TaxVat() {
               </div>
             </div>
 
+            <h3 className="section-title">Value of sales and purchases</h3>
+            <p className="muted small">The taxable value behind the VAT, by rate, from posted documents. Check it against your EBM sales and purchases before filing.</p>
+            {(r.taxable ?? []).length === 0 ? (
+              <EmptyState title="Nothing sold or bought" body="No posted sales or purchases in this period." />
+            ) : (
+              <div style={{ overflowX: "auto" }}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Side</th>
+                      <th>Rate</th>
+                      <th className="num">Taxable value</th>
+                      <th className="num">VAT</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {r.taxable.map((t) => (
+                      <tr key={`${t.side}-${t.label}`}>
+                        <td>{t.side === "SALE" ? "Sales" : "Purchases"}</td>
+                        <td>{t.label}</td>
+                        <td className="num">{amount(t.taxable)}</td>
+                        <td className="num">{amount(t.vat)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
             <h3 className="section-title">Output VAT</h3>
             {r.outputAccount && (
               <p className="muted small">

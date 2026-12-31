@@ -1000,6 +1000,33 @@ export async function bankingDashboard(companyId: string) {
   };
 }
 
+/**
+ * Money the business has today: every ledger account that holds cash, whether or not it has been set up
+ * under Banking. Amounts are in the functional currency, as the ledger carries them.
+ */
+export async function cashHeld(companyId: string) {
+  const linked = await prisma.financialAccount.findMany({ where: { companyId }, select: { id: true, glAccountId: true, kind: true, name: true } });
+  const byGl = new Map(linked.map((a) => [a.glAccountId, a]));
+  const accounts = await prisma.account.findMany({
+    where: { companyId, OR: [{ isCashAccount: true }, { id: { in: [...byGl.keys()] } }] },
+    orderBy: { code: "asc" },
+  });
+  const sums = await prisma.glEntry.groupBy({
+    by: ["accountId"],
+    where: { companyId, accountId: { in: accounts.map((a) => a.id) }, transactionDate: { lte: endOfDay(new Date()) } },
+    _sum: { debit: true, credit: true },
+  });
+  const balance = new Map(sums.map((s) => [s.accountId, roundMoney(money(s._sum.debit) - money(s._sum.credit))]));
+  const rows = accounts
+    .map((a) => {
+      const own = byGl.get(a.id);
+      return { glAccountId: a.id, code: a.code, name: own?.name ?? a.name, financialAccountId: own?.id ?? null, kind: own?.kind ?? null, balance: balance.get(a.id) ?? 0, isActive: a.isActive };
+    })
+    // The ledger carries spare cash accounts nobody has used; they would only pad the count.
+    .filter((r) => r.balance !== 0 || (r.financialAccountId && r.isActive));
+  return { total: roundMoney(rows.reduce((t, r) => t + r.balance, 0)), rows };
+}
+
 export async function cashPosition(companyId: string, asOf?: string) {
   const day = asOf ? startOfDay(asOf) : startOfDay(new Date());
   const accounts = await prisma.financialAccount.findMany({ where: { companyId }, orderBy: [{ kind: "asc" }, { name: "asc" }] });

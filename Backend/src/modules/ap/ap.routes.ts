@@ -1,3 +1,4 @@
+import { isPhone, PHONE_MESSAGE } from "../../lib/phone";
 import { documentLocation } from "../../lib/dimensions";
 import { documentTotals } from "../../lib/document-totals";
 import { AP_PAYMENT_METHODS } from "@exceledge/accounting-domain";
@@ -51,8 +52,8 @@ const supplierFields = {
   vatNumber: nullableText,
   registrationNumber: nullableText,
   contactPerson: nullableText,
-  telephone: nullableText,
-  mobile: nullableText,
+  telephone: nullableText.refine(isPhone, PHONE_MESSAGE),
+  mobile: nullableText.refine(isPhone, PHONE_MESSAGE),
   email: blankToNull(z.string().trim().email("Email is not valid")),
   website: nullableText,
   alternateContact: nullableText,

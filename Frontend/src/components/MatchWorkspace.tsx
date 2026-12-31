@@ -59,6 +59,19 @@ export function MatchWorkspace({ accountId, until, version = 0, onChanged }: { a
     }
   }
 
+  async function markCleared() {
+    setBusy(true);
+    try {
+      await api(`/api/v1/banking/accounts/${accountId}/cleared`, { method: "POST", body: JSON.stringify({ entryIds: [...entrySel] }) });
+      toast(`${plural(entrySel.size, "entry", "entries")} marked as cleared`);
+      reload();
+    } catch (e) {
+      toast((e as Error).message, { error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
       <section className="section">
@@ -133,6 +146,14 @@ export function MatchWorkspace({ accountId, until, version = 0, onChanged }: { a
                 <div className="table-wrap">
                   <div className="match-head">
                     In the books <span className="muted">· {w.entries.length} not matched</span>
+                    {manage && w.entries.length > 0 && (
+                      <button type="button" className="btn btn-sm btn-quiet" style={{ marginLeft: 8 }} onClick={() => setEntrySel(entrySel.size === w.entries.length ? new Set() : new Set(w.entries.map((e) => e.id)))}>
+                        {entrySel.size === w.entries.length ? "Untick all" : "Tick all"}
+                      </button>
+                    )}
+                    {manage && w.entries.length > 0 && (
+                      <p className="small muted" style={{ margin: "4px 0 0", fontWeight: 400 }}>No statement file? Tick the entries your bank shows, then mark them as cleared.</p>
+                    )}
                   </div>
                   {w.entries.length === 0 ? (
                     <p className="all-clear">Every book entry {until ? `up to ${date(until)} ` : ""}is matched.</p>
@@ -181,9 +202,14 @@ export function MatchWorkspace({ accountId, until, version = 0, onChanged }: { a
                     <X size={14} aria-hidden="true" />
                     Clear
                   </button>
+                  {lineSel.size === 0 && entrySel.size > 0 && (
+                    <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={markCleared}>
+                      Mark {entrySel.size} as cleared
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="btn btn-sm btn-primary"
+                    className={lineSel.size ? "btn btn-sm btn-primary" : "btn btn-sm"}
                     disabled={busy || selCount < 2 || Math.abs(selDiff) >= 0.005}
                     title={selCount < 2 ? "Select at least two items" : Math.abs(selDiff) >= 0.005 ? "The selected totals must be equal" : undefined}
                     onClick={match}
@@ -204,7 +230,7 @@ export function MatchWorkspace({ accountId, until, version = 0, onChanged }: { a
                         {w.matches.map((m) => (
                           <tr key={m.id}>
                             <td style={{ width: 110 }}>
-                              <Badge tone={m.method === "AUTO" ? "info" : m.method === "RECORDED" ? "positive" : "neutral"}>{m.method === "AUTO" ? "Auto" : m.method === "RECORDED" ? "Recorded" : "Manual"}</Badge>
+                              <Badge tone={m.method === "AUTO" ? "info" : m.method === "RECORDED" ? "positive" : "neutral"}>{m.method === "AUTO" ? "Auto" : m.method === "RECORDED" ? "Recorded" : m.method === "CLEARED" ? "Cleared" : "Manual"}</Badge>
                             </td>
                             <td>
                               {m.lines.map((l) => (
@@ -212,7 +238,7 @@ export function MatchWorkspace({ accountId, until, version = 0, onChanged }: { a
                                   <span className="muted">{date(l.date)}</span> {l.description} <span className="amount">{signed(l.amount)}</span>
                                 </div>
                               ))}
-                              {m.lines.length === 0 && <span className="muted">Book entries that cancel each other</span>}
+                              {m.lines.length === 0 && <span className="muted">{m.method === "CLEARED" ? "Ticked as cleared by hand" : "Book entries that cancel each other"}</span>}
                             </td>
                             <td className="hide-sm">
                               {m.entries.map((e) => (
@@ -234,7 +260,7 @@ export function MatchWorkspace({ accountId, until, version = 0, onChanged }: { a
                                     onClick={() =>
                                       act(
                                         {
-                                          title: "Unmatch these items?",
+                                          title: m.method === "CLEARED" ? "Untick this entry?" : "Unmatch these items?",
                                           body: m.method === "RECORDED" ? "The transaction recorded from the statement stays posted; reverse it from Bank transactions if it was wrong." : undefined,
                                           confirmLabel: "Unmatch",
                                         },

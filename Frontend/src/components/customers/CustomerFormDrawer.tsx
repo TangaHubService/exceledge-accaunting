@@ -1,3 +1,4 @@
+import { isPhone, PHONE_MESSAGE } from "../../lib/validation";
 import { AlertTriangle, ChevronDown, CreditCard, FileText, MapPin, Receipt, User } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
 import { CUSTOMER_TYPES, PAYMENT_METHODS } from "../ArForms";
@@ -101,6 +102,8 @@ function validate(d: Draft, editing: boolean): Errors {
   if (d.isSub && !d.parentId) e.parentId = "Choose the parent customer";
   if (d.taxExempt && !d.taxExemptReason.trim()) e.taxExemptReason = "Say why sales to this customer carry no tax";
   if (d.tags.split(",").filter((t) => t.trim()).length > 10) e.tags = "Use at most 10 tags";
+  if (!isPhone(d.telephone)) e.telephone = PHONE_MESSAGE;
+  if (!isPhone(d.mobile)) e.mobile = PHONE_MESSAGE;
   if (d.website.trim() && !/^(https?:\/\/)?[^\s.]+\.[^\s]+$/i.test(d.website.trim())) e.website = "Enter a web address like example.com";
   return e;
 }
@@ -350,11 +353,11 @@ export function CustomerFormDrawer({
             <Field label="Email" error={show("email")}>
               <input className="input" type="email" value={d.email} onChange={(e) => set("email", e.target.value)} onBlur={blur("email")} autoComplete="off" />
             </Field>
-            <Field label="Phone">
-              <input className="input" type="tel" value={d.telephone} onChange={(e) => set("telephone", e.target.value)} placeholder="+250 7…" />
+            <Field label="Phone" error={show("telephone")}>
+              <input className="input" type="tel" aria-invalid={Boolean(show("telephone"))} value={d.telephone} onChange={(e) => set("telephone", e.target.value)} placeholder="+250 7…" />
             </Field>
-            <Field label="Mobile">
-              <input className="input" type="tel" value={d.mobile} onChange={(e) => set("mobile", e.target.value)} />
+            <Field label="Mobile" error={show("mobile")}>
+              <input className="input" type="tel" aria-invalid={Boolean(show("mobile"))} value={d.mobile} onChange={(e) => set("mobile", e.target.value)} />
             </Field>
             <Field label="Contact person">
               <input className="input" value={d.contactPerson} onChange={(e) => set("contactPerson", e.target.value)} />

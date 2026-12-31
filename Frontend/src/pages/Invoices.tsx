@@ -1,6 +1,6 @@
 import { Plus } from "lucide-react";
 import { type CSSProperties, useEffect, useState } from "react";
-import { InvoiceForm, ReceiptForm } from "../components/ArForms";
+import { ReceiptForm } from "../components/ArForms";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
 import { BookEntries } from "../components/BookEntries";
 import { CustomFieldsPanel } from "../components/CustomFieldsPanel";
@@ -32,7 +32,6 @@ export function Invoices() {
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
-  const [creating, setCreating] = useState(false);
   // ?view=<invoiceId> opens that invoice, so other pages (the customer profile) can link straight to it.
   const [viewing, setViewingState] = useState<string | null>(query.get("view"));
   const setViewing = (id: string | null) => {
@@ -139,7 +138,7 @@ export function Invoices() {
         description="Customer invoices with their line items, payments and balance due."
         actions={
           can("ar:manage") && (
-            <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+            <button type="button" className="btn btn-primary" onClick={() => navigate("/sales/invoice/new")}>
               <Plus size={16} aria-hidden="true" />
               New invoice
             </button>
@@ -185,7 +184,7 @@ export function Invoices() {
                   body={show === "OPEN" && !q && !from && !to ? "Every invoice has been paid." : "Try a different search, date range or filter."}
                   action={
                     can("ar:manage") && (
-                      <button type="button" className="btn" onClick={() => setCreating(true)}>
+                      <button type="button" className="btn" onClick={() => navigate("/sales/invoice/new")}>
                         Create an invoice
                       </button>
                     )
@@ -198,15 +197,6 @@ export function Invoices() {
         )}
       </Loadable>
 
-      {creating && (
-        <InvoiceForm
-          onClose={() => setCreating(false)}
-          onSaved={() => {
-            setCreating(false);
-            list.reload();
-          }}
-        />
-      )}
       {viewing && <InvoiceDrawer id={viewing} onClose={() => setViewing(null)} onChanged={list.reload} />}
       {receiving && (
         <ReceiptForm
@@ -355,7 +345,7 @@ export function InvoiceDrawer({ id, onClose, onChanged }: { id: string; onClose:
             </button>
           )}
           {canWriteOff && !writeOff && (
-            <button type="button" className="btn btn-quiet" onClick={() => setWriteOff({ date: isoDay(), reason: "" })}>
+            <button type="button" className="btn" onClick={() => setWriteOff({ date: isoDay(), reason: "" })}>
               Write off
             </button>
           )}
@@ -365,7 +355,7 @@ export function InvoiceDrawer({ id, onClose, onChanged }: { id: string; onClose:
             </button>
           )}
           {canVoid && (
-            <button type="button" className="btn btn-quiet" style={{ color: "var(--negative)" }} onClick={() => void voidIt()}>
+            <button type="button" className="btn" style={{ color: "var(--negative)" }} onClick={() => void voidIt()}>
               Void
             </button>
           )}

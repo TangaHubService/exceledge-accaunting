@@ -1,7 +1,7 @@
 import request from "supertest";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
-import { netVatLines } from "../src/modules/books/reports.service";
+import { netVatLines, presentBySide } from "../src/modules/books/reports.service";
 import { prisma } from "../src/lib/prisma";
 import { activateCompany, resetCompany } from "./helpers";
 
@@ -82,5 +82,17 @@ describe("VAT on the balance sheet", () => {
     const liabilities = [line("ap", 30)];
     netVatLines(assets, liabilities, "in", "out");
     expect([assets.length, liabilities.length]).toEqual([1, 1]);
+  });
+});
+
+describe("balances on the wrong side of the balance sheet", () => {
+  const line = (accountId: string, amount: number, comparative = 0, isCash = false) => ({ accountId, code: accountId, name: accountId, amount, comparative, classification: "CURRENT" as const, isCash });
+
+  it("shows an overdrawn bank as owed and a supplier advance as owned, column by column", () => {
+    const assets = [line("bank", -886_000, 100, true), line("till", 300, 0, true)];
+    const liabilities = [line("advances", -500_000)];
+    presentBySide(assets, liabilities, "advances");
+    expect(assets.map((l) => [l.name, l.amount, l.comparative])).toEqual([["bank", 0, 100], ["till", 300, 0], ["advances", 500_000, 0]]);
+    expect(liabilities.map((l) => [l.name, l.amount, l.comparative])).toEqual([["bank (overdrawn)", 886_000, 0]]);
   });
 });

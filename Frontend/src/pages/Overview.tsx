@@ -14,7 +14,7 @@ import type { AgeingReport, ApAgeingReport } from "../lib/types";
 
 const BANK_ICONS: Record<string, LucideIcon> = { BANK: Landmark, MOBILE_MONEY: Smartphone, CASH: Banknote, PETTY_CASH: Wallet };
 
-type Account = { id: string; kind: string; name: string; balance: number; currency: string; isActive?: boolean };
+type CashHeld = { total: number; rows: Array<{ glAccountId: string; code: string; name: string; financialAccountId: string | null; kind: string | null; balance: number }> };
 type Row = { id: string; kind: TxnKind; number: string; date: string; party: string; memo: string; amount: number; status: string };
 
 /** Where a recent entry opens. Kinds without a page of their own are plain text. */
@@ -98,19 +98,21 @@ export function Overview() {
   const started = useGettingStarted();
   const months = useMemo(() => [-5, -4, -3, -2, -1, 0].map((n) => shiftMonth(monthKey(isoDay()), n)), []);
   const figures = useMonthlyFigures(can("report:view") ? months : []);
-  const banks = useResource<Account[]>(can("bank:view") ? "/api/v1/banking/accounts" : null);
+  const banks = useResource<CashHeld>(can("bank:view") ? "/api/v1/banking/cash-held" : null);
   const ar = useResource<AgeingReport>(can("ar:view") ? "/api/v1/ar/ageing" : null);
   const ap = useResource<ApAgeingReport>(can("ap:view") ? "/api/v1/ap/ageing" : null);
   const activity = useResource<{ rows: Row[] }>(can("report:view") ? "/api/v1/workspace/transactions?pageSize=8" : null);
 
   const show = (n: number) => (hidden ? "••••••" : money(n, currency));
-  const own = (banks.data ?? []).filter((b) => !b.currency || b.currency === currency);
-  const foreign = (banks.data ?? []).length - own.length;
+  const held = banks.data?.rows ?? [];
+  const overdrawn = held.filter((r) => r.balance < 0);
   const now = figures.rows?.at(-1);
   const before = figures.rows?.at(-2);
   const soon = isoDay(new Date(Date.now() + 7 * 86_400_000));
   const today = isoDay();
   const late = sum(ar.data?.lines, (l) => l.bucket !== "CURRENT");
+  // Money received or credited but not yet applied lowers the total owed, not the late invoices.
+  const unused = -(ar.data?.lines ?? []).filter((l) => l.kind !== "DOCUMENT" && l.outstanding < 0).reduce((s, l) => s + l.outstanding, 0);
   const dueSoon = sum(ap.data?.lines, (l) => l.dueDate.slice(0, 10) <= soon);
   const rows = figures.rows?.map((r) => ({ month: r.month, income: r.revenue, costs: r.revenue - r.profit }));
 
@@ -131,8 +133,8 @@ export function Overview() {
       <SetupChecklist steps={started.data?.steps} />
 
       <section className="answers" aria-label={t("Business at a glance")}>
-        {can("bank:view") && <Answer question="How much money do I have?" label="Money you have" term="Cash and bank" value={show(own.reduce((s, b) => s + b.balance, 0))} to="/banking" res={banks} note={foreign > 0 ? t("{n} in another currency not included", { n: foreign }) : t("In {n} accounts", { n: own.length })} />}
-        {can("ar:view") && <Answer question="Who owes me?" label="Money customers owe you" term="Accounts receivable" value={show(ar.data?.total ?? 0)} to="/reports/ageing" res={ar} note={late > 0 ? t("{amount} is late", { amount: show(late) }) : t("Nothing is late")} />}
+        {can("bank:view") && <Answer question="How much money do I have?" label="Money you have" term="Cash and bank" value={show(banks.data?.total ?? 0)} tone={(banks.data?.total ?? 0) < 0 ? "bad" : undefined} to="/banking" res={banks} note={overdrawn.length ? t("Overdrawn: {names}", { names: overdrawn.map((r) => r.name).join(", ") }) : held.length === 1 ? t("In 1 account") : t("In {n} accounts", { n: held.length })} />}
+        {can("ar:view") && <Answer question="Who owes me?" label="Money customers owe you" term="Accounts receivable" value={show(ar.data?.total ?? 0)} to="/reports/ageing" res={ar} note={late > 0 ? (unused > 0 ? t("{amount} is late, before {credit} of unused credit", { amount: show(late), credit: show(unused) }) : t("{amount} is late", { amount: show(late) })) : t("Nothing is late")} />}
         {can("ap:view") && <Answer question="What must I pay?" label="Money you owe suppliers" term="Accounts payable" value={show(ap.data?.total ?? 0)} to="/reports/payables-ageing" res={ap} note={dueSoon > 0 ? t("{amount} due by {date}", { amount: show(dueSoon), date: date(soon) }) : t("Nothing due in the next 7 days")} />}
         {can("report:view") && <Answer question="Am I making a profit?" label={(now?.profit ?? 0) < 0 ? "Loss this month" : "Profit this month"} term="Net profit" value={show(now?.profit ?? 0)} tone={(now?.profit ?? 0) < 0 ? "bad" : undefined} to={`/reports/statements?from=${months.at(-1)}-01&to=${today}`} res={figures} note={before ? t("Last month: {amount}", { amount: show(before.profit) }) : ""} />}
       </section>
@@ -153,19 +155,20 @@ export function Overview() {
               <h2 className="section-title">{t("Your accounts")}</h2>
               <Link to="/banking">{t("See all")}</Link>
             </div>
-            {banks.data?.length === 0 && <EmptyState title={t("No bank accounts yet")} body={t("Add a bank or mobile money account first.")} action={<Link className="btn" to="/banking">{t("Go to accounts")}</Link>} />}
+            {banks.data && held.length === 0 && <EmptyState title={t("No bank accounts yet")} body={t("Add a bank or mobile money account first.")} action={<Link className="btn" to="/banking">{t("Go to accounts")}</Link>} />}
             <ul className="ee-bank-list">
-              {(banks.data ?? []).slice(0, 5).map((b) => {
-                const Icon = BANK_ICONS[b.kind] ?? Wallet;
+              {held.map((b) => {
+                const Icon = BANK_ICONS[b.kind ?? ""] ?? Wallet;
                 return (
-                  <li key={b.id}>
-                    <button type="button" className="ee-bank-row" onClick={() => navigate(`/banking/accounts/${b.id}`)}>
+                  <li key={b.glAccountId}>
+                    <button type="button" className="ee-bank-row" onClick={() => navigate(b.financialAccountId ? `/banking/accounts/${b.financialAccountId}` : "/banking")}>
                       <span className="ee-bank-icon"><Icon size={16} aria-hidden="true" /></span>
                       <span className="ee-bank-meta">
                         <strong>{b.name}</strong>
-                        <small>{humanize(b.kind)}</small>
+                        <small>{b.kind ? humanize(b.kind) : t("Ledger account {code}", { code: b.code })}</small>
                       </span>
-                      <strong className="ee-bank-bal">{hidden ? "••••••" : money(b.balance, b.currency || currency)}</strong>
+                      {b.balance < 0 ? <Badge tone="negative">{t("Overdrawn")}</Badge> : null}
+                      <strong className="ee-bank-bal">{hidden ? "••••••" : money(b.balance, currency)}</strong>
                       <ChevronRight size={16} aria-hidden="true" className="muted" />
                     </button>
                   </li>

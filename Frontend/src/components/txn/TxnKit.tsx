@@ -598,7 +598,7 @@ export function LineGrid<R extends Record<string, string>>({
                             placeholder={c.placeholder}
                             aria-label={`${c.label} line ${i + 1}`}
                             aria-invalid={Boolean(err)}
-                            onChange={(e) => set(i, c, c.kind === "money" || c.kind === "number" ? e.target.value.replace(/[^\d.,-]/g, "") : e.target.value)}
+                            onChange={(e) => set(i, c, c.kind === "money" || c.kind === "number" ? e.target.value.replace(/[^\d.,\-\u2212]/g, "") : e.target.value)}
                             onBlur={(e) => {
                               if (c.kind !== "money") return;
                               const n = parseAmount(e.target.value);
@@ -997,19 +997,49 @@ export function ErrorBanner({ message, onClose }: { message: string; onClose?: (
   );
 }
 
-export function ValidationSummary({ count }: { count: number }) {
+export function ValidationSummary({ errors }: { errors: FieldErrors }) {
+  const entries = Object.entries(errors).filter((e): e is [string, string] => Boolean(e[1]));
+  const count = entries.length;
   const ref = useShowError(count ? "shown" : "");
+  // The first marked field is brought into view, which a long form needs.
+  useEffect(() => {
+    if (!count) return;
+    // A marked cell before its row: the row's first input is not the one at fault.
+    const first =
+      document.querySelector<HTMLElement>(".txn-grid td.invalid, [aria-invalid='true'], .invalid") ??
+      document.querySelector<HTMLElement>(".has-error");
+    if (!first) return;
+    first.scrollIntoView({ block: "center" });
+    first.querySelector<HTMLElement>("input, button, textarea")?.focus({ preventScroll: true });
+  }, [count]);
   if (!count) return null;
   return (
     <div ref={ref} className="txn-error-banner warn" role="alert">
       <span className="txn-error-icon" aria-hidden="true">
         !
       </span>
-      <span>
+      <div>
         {count === 1 ? "1 field needs" : `${count} fields need`} your attention before you can save.
-      </span>
+        <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+          {entries.slice(0, 8).map(([path, message]) => (
+            <li key={path}>
+              {fieldName(path)}: {message}
+            </li>
+          ))}
+          {count > 8 ? <li>and {count - 8} more</li> : null}
+        </ul>
+      </div>
     </div>
   );
+}
+
+/** "lines[1].qty" → "Line 2 quantity", "dueDate" → "Due date". */
+function fieldName(path: string) {
+  const WORDS: Record<string, string> = { qty: "quantity", customerId: "customer", supplierId: "supplier", docDate: "date", discountPct: "discount" };
+  const word = (key: string) => WORDS[key] ?? key.replace(/([A-Z])/g, " $1").toLowerCase();
+  const line = /^(\w+)\[(\d+)\]\.?(\w*)$/.exec(path);
+  const name = line ? `${line[1] === "lines" ? "Line" : word(line[1]!)} ${Number(line[2]) + 1} ${word(line[3] ?? "")}` : word(path.replace(/\./g, " "));
+  return name.charAt(0).toUpperCase() + name.slice(1).trim();
 }
 
 /* ── Company header & document preview ─────────────────── */
@@ -1023,6 +1053,7 @@ export function useCompanyContact() {
     address: [p.operatingAddress || p.registeredAddress, [p.city, p.district].filter(Boolean).join(", ")].filter((x): x is string => Boolean(x)),
     email: p.businessEmail || "",
     phone: p.telephone || "",
+    tin: p.taxIdentificationNumber || "",
   };
 }
 
@@ -1031,7 +1062,7 @@ export function CompanyBlock({ showEmail = true, showEdit = true }: { showEmail?
   return (
     <div className="txn-company">
       <div className="txn-company-addr">
-        <strong>{contact.name.toUpperCase()}</strong>
+        <strong>{contact.name}</strong>
         {contact.address.map((a) => (
           <span key={a}>{a}</span>
         ))}
@@ -1080,6 +1111,7 @@ export function DocPreview({
   number,
   party,
   partyAddress,
+  partyTin,
   dates,
   lines,
   totals,
@@ -1090,6 +1122,7 @@ export function DocPreview({
   number: string;
   party: string;
   partyAddress?: string;
+  partyTin?: string;
   dates: Array<[string, string]>;
   lines: PreviewLine[];
   totals: Array<[string, string]>;
@@ -1107,10 +1140,11 @@ export function DocPreview({
       <header className="txn-doc-head">
         <div>
           <h2>{heading.toUpperCase()}</h2>
-          <strong>{contact.name.toUpperCase()}</strong>
+          <strong>{contact.name}</strong>
           {contact.address.map((a) => (
             <div key={a}>{a}</div>
           ))}
+          {contact.tin ? <div>TIN {contact.tin}</div> : null}
           {contact.email ? <div>{contact.email}</div> : null}
           {contact.phone ? <div>{contact.phone}</div> : null}
         </div>
@@ -1121,6 +1155,7 @@ export function DocPreview({
           <span className="txn-doc-k">Bill to</span>
           <strong>{party || "—"}</strong>
           {partyAddress ? <div className="pre">{partyAddress}</div> : null}
+          {partyTin ? <div>TIN {partyTin}</div> : null}
         </div>
         <dl>
           <div>

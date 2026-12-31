@@ -1,6 +1,9 @@
+import { setCompanyCurrency } from "./format";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { useResource, useSession } from "./session";
 import type { Account, SetupDashboard, SetupSnapshot } from "./types";
+
+const applyCurrency = (currency: string) => (setCompanyCurrency(currency), currency);
 
 type Company = {
   loading: boolean;
@@ -44,7 +47,7 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
       error: dashboard.error ?? snapshot.error,
       name: snap ? snap.profile?.tradingName || snap.profile?.registeredName || "Your company" : "",
       tin: snap?.profile?.taxIdentificationNumber ?? null,
-      currency: dashboard.data?.functionalCurrency || "RWF",
+      currency: applyCurrency(dashboard.data?.functionalCurrency || "RWF"),
       dashboard: dashboard.data,
       snapshot: snap,
       activated: dashboard.data?.activationStatus === "ACTIVATED",

@@ -634,7 +634,7 @@ async function createInvoiceOnce(
     companyId,
     {
       journalDate: invoiceDate,
-      description: input.description || `Invoice ${invoiceNumber}`,
+      description: input.description || `Invoice ${invoiceNumber} · ${customer.name}`,
       referenceNumber: invoiceNumber,
       currencyCode: fx.currency,
       exchangeRate: fx.rate,

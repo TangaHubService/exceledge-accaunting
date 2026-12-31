@@ -52,7 +52,7 @@ export function productColumns(
 ): GridColumn<ProductLine>[] {
   const { date = true, product = true, qty = true, sku = false, side = "sales", taxOptions } = opts;
   const cols: GridColumn<ProductLine>[] = [];
-  if (date) cols.push({ key: "date", label: "Service Date", kind: "date", width: "15%" });
+  if (date) cols.push({ key: "date", label: "Service date", kind: "date", width: "15%" });
   if (product)
     cols.push({
       key: "product",
@@ -147,12 +147,12 @@ export function productLinesSchema(opts: { requireProduct?: boolean; requireAcco
             if (isBlankRow(this.parent, PRODUCT_KEYS)) return true;
             return Boolean((v ?? "").trim() || this.parent.product);
           }),
-        qty: yup.string().test("qty", "Quantity must be more than 0", function (v) {
+        qty: yup.string().test("qty", "Quantity must be more than 0. For a reduction, use a discount or a credit note", function (v) {
           if (!qty || isBlankRow(this.parent, PRODUCT_KEYS)) return true;
           return !v || num(v) > 0;
         }),
-        rate: yup.string().test("rate", "Rate can't be negative", (v) => !v || num(v) >= 0),
-        amount: yup.string().test("amount", "Enter an amount more than 0", function (v) {
+        rate: yup.string().test("rate", "Rate can't be negative. For a reduction, use a discount or a credit note", (v) => !v || num(v) >= 0),
+        amount: yup.string().test("amount", "Enter an amount more than 0. For a reduction, use a discount or a credit note", function (v) {
           if (isBlankRow(this.parent, PRODUCT_KEYS)) return true;
           return num(v ?? "") > 0;
         }),

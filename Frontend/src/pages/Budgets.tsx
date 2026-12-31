@@ -1,3 +1,4 @@
+import { byTypeThenCode } from "../lib/txn";
 import { Plus } from "lucide-react";
 import { type FormEvent, Fragment, useMemo, useRef, useState } from "react";
 import { useFeedback } from "../components/feedback";
@@ -397,7 +398,7 @@ function ClassicBudgetEditor({ budget, years, onClose, onSaved }: { budget: Budg
     () =>
       (accounts.data ?? [])
         .filter((a) => a.isActive && PNL.has(a.type))
-        .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }))
+        .sort(byTypeThenCode)
         .map((a) => ({ value: a.id, label: a.name, prefix: a.code, group: humanize(a.type) })),
     [accounts.data],
   );
